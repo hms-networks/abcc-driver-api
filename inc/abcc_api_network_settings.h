@@ -45,8 +45,15 @@ ABCC_API_CommSettingType;
 ** For networks that uses an 8 bit node address the upper 8 bits of the address
 ** will be discarded.
 **
-** NOTE: For networks that uses an IP address and if this function is called
-**       with address 0 no address will be set to the ABCC.
+** The values are written to the ABCC after ABCC_API_CbfUserInit() has been
+** called and ABCC_API_UserInitComplete() is processed, i.e. the function shall
+** be called before that (e.g. from ABCC_API_CbfUserInit()).
+**
+** NOTE: For networks that uses an IP address, the IP settings are only written
+**       to the ABCC if ABCC_API_IP_BY_SWITCH_ENABLED is set (which requires
+**       the Application object attribute "Hardware configurable address" to
+**       be TRUE) and the value is in the range 1..254. The values 0 and 255 are
+**       accepted (TRUE is returned), but no IP settings are set to the ABCC.
 **------------------------------------------------------------------------------
 ** Arguments:
 **    iSwitchValue - Switch 1 value

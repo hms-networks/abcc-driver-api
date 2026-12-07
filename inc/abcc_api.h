@@ -211,6 +211,7 @@ EXTFUNC ABP_AppStatusType ABCC_API_GetAppStatus( void );
 */
 EXTFUNC void ABCC_API_SetAppStatus( ABP_AppStatusType eAppStatus );
 
+
 #if ABCC_CFG_INT_ENABLED
 /*------------------------------------------------------------------------------
 ** This function should be called from inside the ABCC interrupt service routine

@@ -178,6 +178,7 @@ static void UpdateBaudRateDone( const ABCC_CmdSeqResultType eSeqResult, void* px
 static ABCC_CmdSeqCmdStatusType UpdateCommSetting1( ABP_MsgType* psMsg, void* pxUserData );
 static ABCC_CmdSeqCmdStatusType UpdateCommSetting2( ABP_MsgType* psMsg, void* pxUserData );
 static void UpdateCommSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void* pxUserData );
+static void NetworkSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void* pxUserData );
 
 #ifdef ABCC_API_CONFIG_ERROR_EVENT_NOTIFY
 EXTFUNC void ABCC_API_CONFIG_ERROR_EVENT_NOTIFY( ABCC_LogSeverityType eSeverity,
@@ -190,10 +191,18 @@ EXTFUNC void ABCC_API_CONFIG_ANYBUS_STATE_CHANGE_NOTIFY( ABP_AnbStateType eNewAn
 #endif
 
 /*------------------------------------------------------------------------------
-** User init sequence. See abcc_command_sequencer_interface.h
+** Network settings sequence (IP address, node address, baud rate, comm
+** settings). See abcc_command_sequencer_interface.h
+**
+** The sequence is started by ABCC_API_UserInitComplete(), i.e. after the
+** application has been informed by ABCC_API_CbfUserInit() that it can add its
+** own setup commands, and after it had the chance to provide the settings by
+** ABCC_API_SetAddress(), ABCC_API_SetBaudrate() and ABCC_API_SetCommSettings().
+** The Anybus state is not advanced from SETUP to NW_INIT until the sequence has
+** finished (see NetworkSettingsDone()).
 **------------------------------------------------------------------------------
 */
-static const ABCC_CmdSeqType appl_asUserInitPrepCmdSeq[] =
+static const ABCC_CmdSeqType appl_asNetworkSettingsCmdSeq[] =
 {
    ABCC_CMD_SEQ( UpdateIpAddress, NULL ),
    ABCC_CMD_SEQ( UpdateNetmask, NULL ),
@@ -377,6 +386,33 @@ static void UpdateAddressDone( const ABCC_CmdSeqResultType eSeqResult, void* pxU
 }
 
 /*------------------------------------------------------------------------------
+**  Checks if the IP settings (address, netmask, gateway, DHCP) shall be written
+**  to the module based on the value provided by ABCC_API_SetAddress().
+**
+**  The IP settings are only written, if
+**  - the network uses IP addresses (no node address),
+**  - setting the address by switch is enabled
+**    (ABCC_API_IP_BY_SWITCH_ENABLED), which also makes the Application
+**    object attribute "Hardware configurable address" (#6) report TRUE, and
+**  - the switch value is within the range 1..254.
+**  The switch values 0 and 255 are accepted by ABCC_API_SetAddress(), but they
+**  do not cause the IP settings to be written (e.g. address configured by
+**  software like DHCP / TCP/IP object, or factory default reset).
+**------------------------------------------------------------------------------
+*/
+static BOOL IpSettingsByAddressSwitch( void )
+{
+#if ABCC_API_IP_BY_SWITCH_ENABLED
+   return( ( !appl_fNwSupportsNodeId ) &&
+           ( appl_fSetAddr ) &&
+           ( appl_iNwNodeAddress >= ABCC_API_IP_SWITCH_VALUE_MIN ) &&
+           ( appl_iNwNodeAddress <= ABCC_API_IP_SWITCH_VALUE_MAX ) );
+#else
+   return( FALSE );
+#endif
+}
+
+/*------------------------------------------------------------------------------
 **  Builds the command for setting the ip-address (set attribute).
 **
 **  This function is a part of a command sequence. See description of
@@ -387,8 +423,7 @@ static ABCC_CmdSeqCmdStatusType UpdateIpAddress( ABP_MsgType* psMsg, void* pxUse
 {
    (void)pxUserData;
 
-   if( ( !appl_fNwSupportsNodeId ) &&
-       ( appl_fSetAddr ) )
+   if( IpSettingsByAddressSwitch() )
    {
       ABCC_SetMsgHeader( psMsg,
                          ABP_OBJ_NUM_NC,
@@ -417,8 +452,7 @@ static ABCC_CmdSeqCmdStatusType UpdateNetmask( ABP_MsgType* psMsg, void* pxUserD
 {
    (void)pxUserData;
 
-   if( ( !appl_fNwSupportsNodeId ) &&
-       ( appl_fSetAddr ) )
+   if( IpSettingsByAddressSwitch() )
    {
       ABCC_SetMsgHeader( psMsg,
                          ABP_OBJ_NUM_NC,
@@ -447,8 +481,7 @@ static ABCC_CmdSeqCmdStatusType UpdateGateway( ABP_MsgType* psMsg, void* pxUserD
 {
    (void)pxUserData;
 
-   if( ( !appl_fNwSupportsNodeId ) &&
-       ( appl_fSetAddr ) )
+   if( IpSettingsByAddressSwitch() )
    {
       ABCC_SetMsgHeader( psMsg,
                          ABP_OBJ_NUM_NC,
@@ -478,7 +511,7 @@ static ABCC_CmdSeqCmdStatusType UpdateDhcp( ABP_MsgType* psMsg, void* pxUserData
    (void)pxUserData;
 
    if( ( appl_fNwSupportsDhcp ) &&
-       ( appl_fSetAddr ) )
+       ( IpSettingsByAddressSwitch() ) )
    {
       ABCC_SetByteAttribute( psMsg, ABP_OBJ_NUM_NC,
                              appl_sIpSettings.sDhcp.iInstance,
@@ -616,6 +649,7 @@ static void UpdateBaudRateDone( const ABCC_CmdSeqResultType eSeqResult, void* px
    (void)pxUserData;
 
    appl_fSetBaudRateInProgress = FALSE;
+   appl_fSetBaudRate = FALSE;
 
    switch( eSeqResult )
    {
@@ -704,10 +738,58 @@ static void UserInitPrepDone( const ABCC_CmdSeqResultType eSeqResult, void* pxUs
       break;
    }
 }
+/*------------------------------------------------------------------------------
+**  Notification that the network settings sequence is done. Now the Anybus
+**  state can progress from SETUP to NW_INIT.
+**
+**  This function is a part of a command sequence. See description of
+**  ABCC_CmdSeqDoneHandler type in abcc_cmd_seq_if.h
+**------------------------------------------------------------------------------
+*/
+static void NetworkSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void* pxUserData )
+{
+   (void)pxUserData;
+
+   switch( eSeqResult )
+   {
+   case ABCC_CMDSEQ_RESULT_COMPLETED:
+      ABCC_UserInitComplete();
+      break;
+
+   case ABCC_CMDSEQ_RESULT_ABORT_INT:
+      ABCC_LOG_ERROR( ABCC_EC_INTERNAL_ERROR,
+         0,
+         "NetworkSettingsDone reported internally aborted command sequence.\n" );
+      break;
+
+   case ABCC_CMDSEQ_RESULT_ABORT_EXT:
+      ABCC_LOG_ERROR( ABCC_EC_INTERNAL_ERROR,
+         0,
+         "NetworkSettingsDone reported externally aborted command sequence.\n" );
+      break;
+
+   default:
+      ABCC_LOG_ERROR( ABCC_EC_INTERNAL_ERROR,
+         eSeqResult,
+         "NetworkSettingsDone reported unknown abort code.\n" );
+      break;
+   }
+}
+
 void ABCC_API_UserInitComplete()
 {
-      appl_fUserInitPrepDone = TRUE;
-      ABCC_UserInitComplete();
+   /*
+   ** From now on, changes of address, baud rate and comm settings are handled
+   ** by their own command sequences.
+   */
+   appl_fUserInitPrepDone = TRUE;
+
+   /*
+   ** The application has had the chance to provide the network settings within
+   ** ABCC_API_CbfUserInit(). Write them to the module now, and progress to
+   ** NW_INIT when done.
+   */
+   ABCC_CmdSeqAdd( appl_asNetworkSettingsCmdSeq, NetworkSettingsDone, NULL, NULL );
 }
 
 void ABCC_API_RunTimerSystem( const INT16 iDeltaTimeMs )
@@ -962,6 +1044,11 @@ BOOL ABCC_API_SetAddress( UINT16 iSwitchValue )
 
 BOOL ABCC_API_SetBaudrate( UINT8 bSwitchValue )
 {
+   /*
+   ** Tell UpdateBaudRate() that the application has provided a baud rate.
+   */
+   appl_fSetBaudRate = TRUE;
+
    if( appl_fSetBaudRateInProgress )
    {
       /*
@@ -980,10 +1067,10 @@ BOOL ABCC_API_SetBaudrate( UINT8 bSwitchValue )
       ** Start command sequence to update baud rate if the value has changed.
       */
       appl_bNwBaudRate = bSwitchValue;
+      appl_fSetBaudRateInProgress = TRUE;
       ABCC_CmdSeqAdd( appl_asBaudRateChangedCmdSeq, UpdateBaudRateDone, NULL, NULL );
    }
    return TRUE;
-   appl_fSetBaudRate = TRUE;
 }
 
 void ABCC_API_SetCommSettings( ABCC_API_CommSettingType eCommSettings1,
@@ -1257,8 +1344,9 @@ void ABCC_CbfUserInitReq( void )
    }
 
    /*
-   ** Start user init preparation command sequence
+   ** Inform the application that it can add its own setup commands now. The
+   ** network settings are not written here but after the application called
+   ** ABCC_API_UserInitComplete().
    */
-   ABCC_CmdSeqAdd( appl_asUserInitPrepCmdSeq, UserInitPrepDone, NULL, NULL );
-
+   UserInitPrepDone( ABCC_CMDSEQ_RESULT_COMPLETED, NULL );
 }

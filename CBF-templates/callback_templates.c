@@ -270,7 +270,14 @@ BOOL8 ABCC_CbfApplicationObjSupportedLang_GetEnumString( UINT8 bEnumValue, char*
    ** PORTING ALERT!
    **
    ** Fetch/generate the value for 'Supported languages', write that to the
-   ** data buffer given by "pcPackedStrDest", and return the size of the data.
+   ** data buffer given by "pcPackedStrDest", and return TRUE if this was successful.
+   ** Unlike the ordinary string callbacks, this callback returns only a
+   ** boolean; The Command Handler determines the response length with strlen().
+   ** Copying only iStrLen bytes leaves the destination unterminated, so reused
+   ** message-buffer contents can be included in the response or read past the
+   ** buffer.
+   ** Please reserve space for and explicitly write a NUL terminator before
+   ** returning TRUE.
    **
    ** Object 0xFF, instance 0x0001, attribute 0x02.
    */
@@ -291,7 +298,12 @@ BOOL8 ABCC_CbfApplicationObjSupportedLang_GetEnumString( UINT8 bEnumValue, char*
       if( /* TODO */[ bIndex ] == bEnumValue )
       {
          iStrLen = (UINT16)strlen( /* TODO */[ bIndex ] );
+         if( iStrLen >= iBuffSizeBytes )
+         {
+            return( FALSE );
+         }
          ABCC_SetString( pcPackedStrDest, /* TODO */[ bIndex ], iStrLen, 0 );
+         ABCC_SetData8( pcPackedStrDest, 0, iStrLen );
 
          return( TRUE );
       }

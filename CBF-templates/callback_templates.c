@@ -6505,7 +6505,7 @@ UINT16 ABCC_CbfCCLinkIETObjDeviceType_Get( void )
 **       Device Version of the device.
 **------------------------------------------------------------------------------
 */
-UINT8 ABCC_CbfCCLinkIETObjDeviceVersion_Get( void )
+UINT16 ABCC_CbfCCLinkIETObjDeviceVersion_Get( void )
 {
    #error "ABCC_CbfCCLinkIETObjDeviceVersion_Get()" has not been ported!
 
@@ -6517,11 +6517,11 @@ UINT8 ABCC_CbfCCLinkIETObjDeviceVersion_Get( void )
    ** Object 0xE1, instance 0x0001, attribute 0x07.
    */
 
-   UINT8 bDeviceVersion;
+   UINT16 iDeviceVersion;
 
-   bDeviceVersion = /* TODO */;
+   iDeviceVersion = /* TODO */;
 
-   return( bDeviceVersion );
+   return( iDeviceVersion );
 }
 
 /*------------------------------------------------------------------------------

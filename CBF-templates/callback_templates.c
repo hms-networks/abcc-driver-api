@@ -6670,7 +6670,12 @@ void ABCC_CbfCCLinkIETObjClockOffset_Set( void* pvPackedArrSrc, UINT16 iSizeByte
 
    ABP_CIET_ClockOffsetType sValues;
 
+   /* ABCC_GetData64 requires at least one of these driver options. */
+#if( ABCC_CFG_64BIT_ADI_SUPPORT_ENABLED || ABCC_CFG_DOUBLE_ADI_SUPPORT_ENABLED )
    ABCC_GetData64( pvPackedArrSrc, &sValues.llOffsetSec, 0 );
+#else
+   #error "Enable ABCC_CFG_64BIT_ADI_SUPPORT_ENABLED or ABCC_CFG_DOUBLE_ADI_SUPPORT_ENABLED to use this template."
+#endif
    ABCC_GetData32( pvPackedArrSrc, &sValues.lOffsetNanoSec, 8 );
    ABCC_GetData16( pvPackedArrSrc, &sValues.iUtcOffsetMin, 12 );
    ABCC_GetData16( pvPackedArrSrc, &sValues.iSummerTimeOffsetMin, 14 );

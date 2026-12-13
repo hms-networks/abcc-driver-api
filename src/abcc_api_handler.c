@@ -739,7 +739,6 @@ static void UserInitPrepDone( const ABCC_CmdSeqResultType eSeqResult, void* pxUs
       break;
    }
 }
-<<<<<<< HEAD
 /*------------------------------------------------------------------------------
 **  Notification that the network settings sequence is done. Now the Anybus
 **  state can progress from SETUP to NW_INIT.
@@ -778,10 +777,7 @@ static void NetworkSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void* p
    }
 }
 
-void ABCC_API_UserInitComplete()
-=======
 void ABCC_API_UserInitComplete( void )
->>>>>>> origin/main
 {
    /*
    ** From now on, changes of address, baud rate and comm settings are handled
@@ -1075,10 +1071,6 @@ BOOL ABCC_API_SetBaudrate( UINT8 bSwitchValue )
       appl_fSetBaudRateInProgress = TRUE;
       ABCC_CmdSeqAdd( appl_asBaudRateChangedCmdSeq, UpdateBaudRateDone, NULL, NULL );
    }
-<<<<<<< HEAD
-=======
-   appl_fSetBaudRate = TRUE;
->>>>>>> origin/main
    return TRUE;
 }
 

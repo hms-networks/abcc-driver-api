@@ -15,6 +15,7 @@
 */
 
 #include <stdio.h>
+#include <inttypes.h>
 #include "abcc_types.h"
 #include "abcc_api_config.h"
 #include "abcc_api_network_settings.h"
@@ -738,6 +739,7 @@ static void UserInitPrepDone( const ABCC_CmdSeqResultType eSeqResult, void* pxUs
       break;
    }
 }
+<<<<<<< HEAD
 /*------------------------------------------------------------------------------
 **  Notification that the network settings sequence is done. Now the Anybus
 **  state can progress from SETUP to NW_INIT.
@@ -777,6 +779,9 @@ static void NetworkSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void* p
 }
 
 void ABCC_API_UserInitComplete()
+=======
+void ABCC_API_UserInitComplete( void )
+>>>>>>> origin/main
 {
    /*
    ** From now on, changes of address, baud rate and comm settings are handled
@@ -907,7 +912,7 @@ ABCC_ErrorCodeType ABCC_API_Run( void )
       {
          appl_eAbccHandlerState = ABCC_API_WAIT_FW_UPDATE;
          ABCC_LOG_INFO( "ABCC did not start within the expected time. Assume firmware update is ongoing. \n" \
-                           "Now waiting an additional %lu ms\n", ABCC_API_FW_UPGRADE_STARTUP_TIME_MS );
+                           "Now waiting an additional %" PRIu32 " ms\n", ABCC_API_FW_UPGRADE_STARTUP_TIME_MS );
          ABCC_WaitForFwUpdate( ABCC_API_FW_UPGRADE_STARTUP_TIME_MS );
       }
 #endif
@@ -1070,6 +1075,10 @@ BOOL ABCC_API_SetBaudrate( UINT8 bSwitchValue )
       appl_fSetBaudRateInProgress = TRUE;
       ABCC_CmdSeqAdd( appl_asBaudRateChangedCmdSeq, UpdateBaudRateDone, NULL, NULL );
    }
+<<<<<<< HEAD
+=======
+   appl_fSetBaudRate = TRUE;
+>>>>>>> origin/main
    return TRUE;
 }
 
@@ -1187,8 +1196,8 @@ void ABCC_CbfWdTimeout( void )
       if( ABCC_WaitForFwUpdate( ABCC_API_FW_UPGRADE_STARTUP_TIME_MS ) )
       {
          appl_eAbccHandlerState = ABCC_API_WAIT_FW_UPDATE;
-         ABCC_LOG_INFO( "Failed to establish communication within the expected time. Assume firmware" \
-                        "update is ongoing. Now waiting an additional %lu ms\n", ABCC_API_FW_UPGRADE_STARTUP_TIME_MS );
+         ABCC_LOG_INFO( "Failed to establish communication within the expected time. Assume firmware " \
+                        "update is ongoing. Now waiting an additional %" PRIu32 " ms\n", ABCC_API_FW_UPGRADE_STARTUP_TIME_MS );
       }
    }
 #endif

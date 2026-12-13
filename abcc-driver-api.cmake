@@ -28,6 +28,13 @@ set(abcc_api_INCS
    ${ABCC_API_DIR}/src/host_objects/application_data_object.h
 )
 
+# Template file with placeholder callback functions. It is only added to the
+# IDE project for display and is not compiled.
+set(abcc_api_TEMPLATES
+   ${ABCC_API_DIR}/CBF-templates/callback_templates.c
+)
+set_source_files_properties(${abcc_api_TEMPLATES} PROPERTIES HEADER_FILE_ONLY TRUE)
+
 # Check if ABCC_API_LIB_TYPE is not already defined. ABCC_API_LIB_TYPE can be set in a
 # higher level CMake file to the desired library type of the Anybus CompactCom API.
 if(NOT DEFINED ABCC_API_LIB_TYPE)
@@ -39,6 +46,7 @@ endif()
 add_library(abcc_api ${ABCC_API_LIB_TYPE}
    ${abcc_api_SRCS}
    ${abcc_api_INCS}
+   ${abcc_api_TEMPLATES}
 )
 
 # Keeping the file and directory tree structure of the Anybus CompactCom API when 
@@ -46,6 +54,7 @@ add_library(abcc_api ${ABCC_API_LIB_TYPE}
 source_group(TREE ${ABCC_API_DIR} PREFIX "abcc-api" FILES
    ${abcc_api_SRCS}
    ${abcc_api_INCS}
+   ${abcc_api_TEMPLATES}
 )
 
 # Essentially a renaming of the variable containing include directories.

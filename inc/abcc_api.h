@@ -177,6 +177,17 @@ EXTFUNC ABP_AnbStateType ABCC_API_AnbState( void );
 **      setup sequence (SETUP state).
 **    - Within the context of ABCC_API_CbfUserInit() itself, if no user
 **      commands are issued during setup.
+**
+** The network settings (see ABCC_API_SetAddress() etc.) are written to the
+** module before the state change to NW_INIT is requested. The write is
+** started from within this function. If the command sequencer has no free
+** slot, e.g. when this function is called from the response handler of a
+** user command sequence which still occupies its slot, the start is kept
+** pending and retried at each call of ABCC_API_Run(). The state change to
+** NW_INIT follows when the network settings have been written.
+**
+** While the network settings are being written, ABCC_API_SetAddress(),
+** ABCC_API_SetBaudrate() and ABCC_API_SetCommSettings() return FALSE.
 **------------------------------------------------------------------------------
 ** Arguments:
 **    None.

@@ -146,6 +146,24 @@ static BOOL appl_fNwSupportsCommSettings;
 */
 static BOOL appl_fUserInitPrepDone = FALSE;
 
+/*------------------------------------------------------------------------------
+** Set to TRUE when ABCC_API_UserInitComplete() has been called but the network
+** settings command sequence has not been started yet. The sequence is started
+** from ABCC_API_Run() as soon as the command sequencer has a free slot (see
+** StartNetworkSettings()).
+**------------------------------------------------------------------------------
+*/
+static volatile BOOL appl_fNetworkSettingsPending = FALSE;
+
+/*------------------------------------------------------------------------------
+** Set to TRUE when the Anybus entered the EXCEPTION state but the command
+** sequence for reading the exception information could not be started, because
+** the command sequencer had no free slot. The start is retried from
+** ABCC_API_Run() (see StartReadException()).
+**------------------------------------------------------------------------------
+*/
+static volatile BOOL appl_fReadExceptionPending = FALSE;
+
 #if ABCC_CFG_INT_ENABLED
 /*------------------------------------------------------------------------------
 ** Event flags used by application to invoke the corresponding
@@ -180,6 +198,8 @@ static ABCC_CmdSeqCmdStatusType UpdateCommSetting1( ABP_MsgType* psMsg, void* px
 static ABCC_CmdSeqCmdStatusType UpdateCommSetting2( ABP_MsgType* psMsg, void* pxUserData );
 static void UpdateCommSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void* pxUserData );
 static void NetworkSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void* pxUserData );
+static void StartNetworkSettings( void );
+static void StartReadException( void );
 
 #ifdef ABCC_API_CONFIG_ERROR_EVENT_NOTIFY
 EXTFUNC void ABCC_API_CONFIG_ERROR_EVENT_NOTIFY( ABCC_LogSeverityType eSeverity,
@@ -200,7 +220,9 @@ EXTFUNC void ABCC_API_CONFIG_ANYBUS_STATE_CHANGE_NOTIFY( ABP_AnbStateType eNewAn
 ** own setup commands, and after it had the chance to provide the settings by
 ** ABCC_API_SetAddress(), ABCC_API_SetBaudrate() and ABCC_API_SetCommSettings().
 ** The Anybus state is not advanced from SETUP to NW_INIT until the sequence has
-** finished (see NetworkSettingsDone()).
+** finished (see NetworkSettingsDone()). While the sequence is running, the
+** "in progress" flags of the setters are set, i.e. ABCC_API_SetAddress(),
+** ABCC_API_SetBaudrate() and ABCC_API_SetCommSettings() return FALSE.
 **------------------------------------------------------------------------------
 */
 static const ABCC_CmdSeqType appl_asNetworkSettingsCmdSeq[] =
@@ -365,7 +387,11 @@ static void UpdateAddressDone( const ABCC_CmdSeqResultType eSeqResult, void* pxU
 {
    (void)pxUserData;
 
+   /*
+   ** The setter call triggered exactly one transfer.
+   */
    appl_fSetAddrInProgress = FALSE;
+   appl_fSetAddr = FALSE;
 
    switch( eSeqResult )
    {
@@ -566,7 +592,11 @@ static void UpdateCommSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void
 {
    (void)pxUserData;
 
+   /*
+   ** The setter call triggered exactly one transfer.
+   */
    appl_fSetCommSettingsInProgress = FALSE;
+   appl_fSetCommSettings = FALSE;
 
    switch( eSeqResult )
    {
@@ -649,6 +679,9 @@ static void UpdateBaudRateDone( const ABCC_CmdSeqResultType eSeqResult, void* px
 {
    (void)pxUserData;
 
+   /*
+   ** The setter call triggered exactly one transfer.
+   */
    appl_fSetBaudRateInProgress = FALSE;
    appl_fSetBaudRate = FALSE;
 
@@ -751,6 +784,24 @@ static void NetworkSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void* p
 {
    (void)pxUserData;
 
+   /*
+   ** The sequence is finished (or aborted). Release the setters. From now on,
+   ** changes of address, baud rate and comm settings are handled by their own
+   ** command sequences.
+   */
+   appl_fSetAddrInProgress = FALSE;
+   appl_fSetBaudRateInProgress = FALSE;
+   appl_fSetCommSettingsInProgress = FALSE;
+   appl_fUserInitPrepDone = TRUE;
+
+   /*
+   ** The values provided by the setters have been transferred (or the transfer
+   ** was aborted). A setter call triggers exactly one transfer.
+   */
+   appl_fSetAddr = FALSE;
+   appl_fSetBaudRate = FALSE;
+   appl_fSetCommSettings = FALSE;
+
    switch( eSeqResult )
    {
    case ABCC_CMDSEQ_RESULT_COMPLETED:
@@ -777,20 +828,77 @@ static void NetworkSettingsDone( const ABCC_CmdSeqResultType eSeqResult, void* p
    }
 }
 
-void ABCC_API_UserInitComplete( void )
+/*------------------------------------------------------------------------------
+**  Start the network settings command sequence.
+**
+**  Called from ABCC_API_UserInitComplete() and, if that start was not possible,
+**  from ABCC_API_Run() until the sequence has been started.
+**
+**  ABCC_API_UserInitComplete() may be called from the response handler of the
+**  last command of the application's own command sequence. That sequence still
+**  occupies a slot in the command sequencer until the response handler has
+**  returned. If all slots are in use, ABCC_CmdSeqAdd() drops the new sequence
+**  (it only logs a warning), NetworkSettingsDone() is never called and the
+**  module would stay in SETUP.
+**
+**  Therefore the request is kept pending (appl_fNetworkSettingsPending) until
+**  a slot is available. ABCC_CmdSeqAdd() sets the handle only if a slot was
+**  allocated, which is used to detect if the sequence was started. The handle
+**  is set before the sequence is executed, so it is also set if the sequence
+**  has finished within the call (nothing to write).
+**
+**  While the sequence is running, the setters are blocked by the "in progress"
+**  flags. They are released by NetworkSettingsDone().
+**------------------------------------------------------------------------------
+*/
+static void StartNetworkSettings( void )
 {
+   ABCC_CmdSeqHandle xHandle;
+
+   xHandle = NULL;
+
    /*
-   ** From now on, changes of address, baud rate and comm settings are handled
-   ** by their own command sequences.
+   ** The flags are updated before the call, since NetworkSettingsDone() may be
+   ** called from within ABCC_CmdSeqAdd().
    */
-   appl_fUserInitPrepDone = TRUE;
+   appl_fNetworkSettingsPending = FALSE;
+
+   /*
+   ** Block the setters while the sequence is running. They are released by
+   ** NetworkSettingsDone(), which also sets appl_fUserInitPrepDone.
+   */
+   appl_fSetAddrInProgress = TRUE;
+   appl_fSetBaudRateInProgress = TRUE;
+   appl_fSetCommSettingsInProgress = TRUE;
 
    /*
    ** The application has had the chance to provide the network settings within
    ** ABCC_API_CbfUserInit(). Write them to the module now, and progress to
    ** NW_INIT when done.
    */
-   ABCC_CmdSeqAdd( appl_asNetworkSettingsCmdSeq, NetworkSettingsDone, NULL, NULL );
+   ABCC_CmdSeqAdd( appl_asNetworkSettingsCmdSeq, NetworkSettingsDone, NULL, &xHandle );
+
+   if( xHandle == NULL )
+   {
+      /*
+      ** No free command sequence slot. Release the setters (they only store
+      ** their values) and try again at the next call of ABCC_API_Run().
+      */
+      appl_fSetAddrInProgress = FALSE;
+      appl_fSetBaudRateInProgress = FALSE;
+      appl_fSetCommSettingsInProgress = FALSE;
+      appl_fNetworkSettingsPending = TRUE;
+   }
+}
+
+void ABCC_API_UserInitComplete( void )
+{
+   /*
+   ** Try to start the network settings sequence right away. If the command
+   ** sequencer has no free slot, the start stays pending and is retried from
+   ** ABCC_API_Run(). See StartNetworkSettings().
+   */
+   StartNetworkSettings();
 }
 
 void ABCC_API_RunTimerSystem( const INT16 iDeltaTimeMs )
@@ -824,6 +932,14 @@ ABCC_ErrorCodeType ABCC_API_Run( void )
       appl_fAbccStatusEvent = FALSE;
 #endif
       appl_fUserInitPrepDone = FALSE;
+      appl_fNetworkSettingsPending = FALSE;
+      appl_fReadExceptionPending = FALSE;
+      appl_fSetAddrInProgress = FALSE;
+      appl_fSetBaudRateInProgress = FALSE;
+      appl_fSetCommSettingsInProgress = FALSE;
+      appl_fSetAddr = FALSE;
+      appl_fSetBaudRate = FALSE;
+      appl_fSetCommSettings = FALSE;
 
       if( !ABCC_ModuleDetect() )
       {
@@ -958,6 +1074,16 @@ ABCC_ErrorCodeType ABCC_API_Run( void )
       ABCC_TriggerWrPdUpdate();
 #endif
 
+      if( appl_fNetworkSettingsPending )
+      {
+         StartNetworkSettings();
+      }
+
+      if( appl_fReadExceptionPending )
+      {
+         StartReadException();
+      }
+
       eErrorCode = ABCC_RunDriver();
 
       if( eErrorCode == ABCC_EC_NO_ERROR )
@@ -988,21 +1114,37 @@ ABCC_ErrorCodeType ABCC_API_Run( void )
 
 BOOL ABCC_API_SetAddress( UINT16 iSwitchValue )
 {
-   appl_fSetAddr = TRUE;
+   ABCC_CmdSeqHandle xHandle;
+   UINT16 iOldAddress;
+   UINT8 bOldIpByte;
+   BOOL fOldSetAddr;
 
    if( appl_fSetAddrInProgress )
    {
       /*
-      ** Address update already in progress.
+      ** Address update already in progress (network settings sequence in SETUP
+      ** state or address changed sequence). Nothing is stored or sent, the
+      ** application can try again later.
       */
-      return FALSE;
+      return( FALSE );
    }
+
+   xHandle = NULL;
+   iOldAddress = appl_iNwNodeAddress;
+   bOldIpByte = appl_sIpSettings.sAddress.uValue.abValue[ 3 ];
+   fOldSetAddr = appl_fSetAddr;
 
    /*
    ** Check if still in SETUP state.
    */
    if( appl_fUserInitPrepDone == FALSE )
    {
+      /*
+      ** Tell IpSettingsByAddressSwitch() and UpdateNodeAddress() that the
+      ** application has provided an address, to be transferred once.
+      */
+      appl_fSetAddr = TRUE;
+
       /*
       ** HW switch 1 will the last octet in the IP address
       ** for applicable networks ( 192.168.0.X )
@@ -1013,53 +1155,69 @@ BOOL ABCC_API_SetAddress( UINT16 iSwitchValue )
       ** Switch 1 is node address for applicable networks
       */
       appl_iNwNodeAddress = iSwitchValue;
-
-      /*
-      ** Indicate to application that the address will be set.
-      */
-      return TRUE;
    }
    /*
    ** If post-SETUP state and new value differs from active value.
    */
    else if( appl_iNwNodeAddress != iSwitchValue )
    {
-     /*
-     ** Start command sequence to update address if the value has changed.
-     */
-     appl_sIpSettings.sAddress.uValue.abValue[ 3 ] = (UINT8)iSwitchValue;
-     appl_iNwNodeAddress = iSwitchValue;
-     appl_fSetAddrInProgress = TRUE;
-     ABCC_CmdSeqAdd( appl_asAddressChangedCmdSeq, UpdateAddressDone, NULL, NULL );
-
       /*
-      ** Indicate to application that the address will be set.
+      ** Start command sequence to update address if the value has changed.
       */
-      return TRUE;
+      appl_sIpSettings.sAddress.uValue.abValue[ 3 ] = (UINT8)iSwitchValue;
+      appl_iNwNodeAddress = iSwitchValue;
+      appl_fSetAddr = TRUE;
+      appl_fSetAddrInProgress = TRUE;
+      ABCC_CmdSeqAdd( appl_asAddressChangedCmdSeq, UpdateAddressDone, NULL, &xHandle );
+
+      if( xHandle == NULL )
+      {
+         /*
+         ** No free command sequence slot. Restore the old values so that the
+         ** application can try again with the same value.
+         */
+         appl_fSetAddrInProgress = FALSE;
+         appl_sIpSettings.sAddress.uValue.abValue[ 3 ] = bOldIpByte;
+         appl_iNwNodeAddress = iOldAddress;
+         appl_fSetAddr = fOldSetAddr;
+         return( FALSE );
+      }
    }
+
    /*
-   ** Indicate to application that the address is already set to the requested value.
+   ** Indicate to application that the address will be set (or is already set
+   ** to the requested value).
    */
-   return TRUE;
+   return( TRUE );
 }
 
 BOOL ABCC_API_SetBaudrate( UINT8 bSwitchValue )
 {
-   /*
-   ** Tell UpdateBaudRate() that the application has provided a baud rate.
-   */
-   appl_fSetBaudRate = TRUE;
+   ABCC_CmdSeqHandle xHandle;
+   UINT8 bOldBaudRate;
+   BOOL fOldSetBaudRate;
 
    if( appl_fSetBaudRateInProgress )
    {
       /*
-      ** Baud rate updated next time
+      ** Baud rate update already in progress (network settings sequence in
+      ** SETUP state or baud rate changed sequence). Nothing is stored or sent,
+      ** the application can try again later.
       */
-      return FALSE;
+      return( FALSE );
    }
+
+   xHandle = NULL;
+   bOldBaudRate = appl_bNwBaudRate;
+   fOldSetBaudRate = appl_fSetBaudRate;
 
    if( appl_fUserInitPrepDone == FALSE )
    {
+      /*
+      ** Tell UpdateBaudRate() that the application has provided a baud rate,
+      ** to be transferred once.
+      */
+      appl_fSetBaudRate = TRUE;
       appl_bNwBaudRate = bSwitchValue;
    }
    else if( appl_bNwBaudRate != bSwitchValue )
@@ -1068,25 +1226,55 @@ BOOL ABCC_API_SetBaudrate( UINT8 bSwitchValue )
       ** Start command sequence to update baud rate if the value has changed.
       */
       appl_bNwBaudRate = bSwitchValue;
+      appl_fSetBaudRate = TRUE;
       appl_fSetBaudRateInProgress = TRUE;
-      ABCC_CmdSeqAdd( appl_asBaudRateChangedCmdSeq, UpdateBaudRateDone, NULL, NULL );
+      ABCC_CmdSeqAdd( appl_asBaudRateChangedCmdSeq, UpdateBaudRateDone, NULL, &xHandle );
+
+      if( xHandle == NULL )
+      {
+         /*
+         ** No free command sequence slot. Restore the old values so that the
+         ** application can try again with the same value.
+         */
+         appl_fSetBaudRateInProgress = FALSE;
+         appl_bNwBaudRate = bOldBaudRate;
+         appl_fSetBaudRate = fOldSetBaudRate;
+         return( FALSE );
+      }
    }
-   return TRUE;
+   return( TRUE );
 }
 
-void ABCC_API_SetCommSettings( ABCC_API_CommSettingType eCommSettings1,
+BOOL ABCC_API_SetCommSettings( ABCC_API_CommSettingType eCommSettings1,
                                ABCC_API_CommSettingType eCommSettings2 )
 {
+   ABCC_CmdSeqHandle xHandle;
+   ABCC_API_CommSettingType eOldCommSettings1;
+   ABCC_API_CommSettingType eOldCommSettings2;
+   BOOL fOldSetCommSettings;
+
    if( appl_fSetCommSettingsInProgress )
    {
       /*
-      ** Comm settings updated next time
+      ** Comm settings update already in progress (network settings sequence in
+      ** SETUP state or comm settings changed sequence). Nothing is stored or
+      ** sent, the application can try again later.
       */
-      return;
+      return( FALSE );
    }
+
+   xHandle = NULL;
+   eOldCommSettings1 = appl_eCommSettings1;
+   eOldCommSettings2 = appl_eCommSettings2;
+   fOldSetCommSettings = appl_fSetCommSettings;
 
    if( appl_fUserInitPrepDone == FALSE )
    {
+      /*
+      ** Tell SetCommSettingCmdMsgData() that the application has provided Comm
+      ** settings, to be transferred once.
+      */
+      appl_fSetCommSettings = TRUE;
       appl_eCommSettings1 = eCommSettings1;
       appl_eCommSettings2 = eCommSettings2;
    }
@@ -1098,10 +1286,24 @@ void ABCC_API_SetCommSettings( ABCC_API_CommSettingType eCommSettings1,
       */
       appl_eCommSettings1 = eCommSettings1;
       appl_eCommSettings2 = eCommSettings2;
+      appl_fSetCommSettings = TRUE;
       appl_fSetCommSettingsInProgress = TRUE;
-      ABCC_CmdSeqAdd( appl_asCommSettingsChangedCmdSeq, UpdateCommSettingsDone, NULL, NULL );
+      ABCC_CmdSeqAdd( appl_asCommSettingsChangedCmdSeq, UpdateCommSettingsDone, NULL, &xHandle );
+
+      if( xHandle == NULL )
+      {
+         /*
+         ** No free command sequence slot. Restore the old values so that the
+         ** application can try again with the same values.
+         */
+         appl_fSetCommSettingsInProgress = FALSE;
+         appl_eCommSettings1 = eOldCommSettings1;
+         appl_eCommSettings2 = eOldCommSettings2;
+         appl_fSetCommSettings = fOldSetCommSettings;
+         return( FALSE );
+      }
    }
-   appl_fSetCommSettings = TRUE;
+   return( TRUE );
 }
 
 void ABCC_API_Shutdown( void )
@@ -1257,6 +1459,31 @@ void ABCC_CbfEvent( UINT16 iEvents )
 }
 #endif
 
+/*------------------------------------------------------------------------------
+**  Start the command sequence for reading the exception information.
+**
+**  The Anybus state change to EXCEPTION is only reported once. If the command
+**  sequencer has no free slot, ABCC_CmdSeqAdd() drops the sequence, so the
+**  start is kept pending and retried from ABCC_API_Run(). The handle is only
+**  set if a slot was allocated (see StartNetworkSettings()).
+**------------------------------------------------------------------------------
+*/
+static void StartReadException( void )
+{
+   ABCC_CmdSeqHandle xHandle;
+
+   xHandle = NULL;
+
+   appl_fReadExceptionPending = FALSE;
+
+   ABCC_CmdSeqAdd( appl_asReadExeptionCmdSeq, NULL, NULL, &xHandle );
+
+   if( xHandle == NULL )
+   {
+      appl_fReadExceptionPending = TRUE;
+   }
+}
+
 void ABCC_CbfAnbStateChanged( ABP_AnbStateType eNewAnbState )
 {
    static const char* AnbStateString[ 8 ] =
@@ -1285,7 +1512,7 @@ void ABCC_CbfAnbStateChanged( ABP_AnbStateType eNewAnbState )
    case ABP_ANB_STATE_EXCEPTION:
 
       /* Trigger message sequence for reading exception data */
-      ABCC_CmdSeqAdd( appl_asReadExeptionCmdSeq, NULL, NULL, NULL );
+      StartReadException();
       break;
 
    default:

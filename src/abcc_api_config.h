@@ -41,6 +41,40 @@
 #endif
 
 /*------------------------------------------------------------------------------
+** #define ABCC_API_IP_BY_SWITCH_ENABLED   1 - Enable / 0 - Disable
+**
+** Enables setting the IP address in SETUP state based on the value provided by
+** ABCC_API_SetAddress() (HW address switch emulation). Disabled by default.
+**
+** If enabled, the last octet of the IP address (see the ABCC_API_DEFAULT_IP_*
+** values below) is set to the switch value, if the value is in the range
+** ABCC_API_IP_SWITCH_VALUE_MIN..ABCC_API_IP_SWITCH_VALUE_MAX. The values 0 and
+** 255 are accepted but do not change the IP settings, so that they can be used
+** for software configured IP addresses (DHCP / TCP/IP object / other methods)
+** and for resetting to factory default.
+**
+** Setting the IP address by switches requires, that the Application object
+** attribute #6 "Hardware configurable address" is reported as TRUE, even if the
+** address is currently configured by software. Therefore,
+** ABCC_CbfApplicationObjHWConfAddress_Get() shall return
+** ABCC_API_IP_BY_SWITCH_ENABLED.
+**
+** Fully free configurable IP addresses are not set in SETUP state by the API.
+**------------------------------------------------------------------------------
+*/
+#ifndef ABCC_API_IP_BY_SWITCH_ENABLED
+#define ABCC_API_IP_BY_SWITCH_ENABLED           0
+#endif
+
+#ifndef ABCC_API_IP_SWITCH_VALUE_MIN
+#define ABCC_API_IP_SWITCH_VALUE_MIN                1
+#endif
+
+#ifndef ABCC_API_IP_SWITCH_VALUE_MAX
+#define ABCC_API_IP_SWITCH_VALUE_MAX                254
+#endif
+
+/*------------------------------------------------------------------------------
 ** Comm settings values
 **------------------------------------------------------------------------------
 */

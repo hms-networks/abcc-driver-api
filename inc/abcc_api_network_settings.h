@@ -45,15 +45,25 @@ ABCC_API_CommSettingType;
 ** For networks that uses an 8 bit node address the upper 8 bits of the address
 ** will be discarded.
 **
-** NOTE: For networks that uses an IP address and if this function is called
-**       with address 0 no address will be set to the ABCC.
+** The values are written to the ABCC after ABCC_API_CbfUserInit() has been
+** called and ABCC_API_UserInitComplete() is processed, i.e. the function shall
+** be called before that (e.g. from ABCC_API_CbfUserInit()).
+**
+** NOTE: For networks that uses an IP address, the IP settings are only written
+**       to the ABCC if ABCC_API_IP_BY_SWITCH_ENABLED is set (which requires
+**       the Application object attribute "Hardware configurable address" to
+**       be TRUE) and the value is in the range 1..254. The values 0 and 255 are
+**       accepted (TRUE is returned), but no IP settings are set to the ABCC.
 **------------------------------------------------------------------------------
 ** Arguments:
 **    iSwitchValue - Switch 1 value
 **
 ** Returns:
 **    True:  bSwitchValue will be the new address
-**    False: Update of address already in progress
+**    False: The value is not used and nothing is sent to the ABCC. The update
+**           of the address is already in progress (this includes the network
+**           settings sequence started by ABCC_API_UserInitComplete()), or
+**           the command sequencer has no free resources. Try again later.
 **------------------------------------------------------------------------------
 */
 EXTFUNC BOOL ABCC_API_SetAddress( UINT16 iSwitchValue );
@@ -68,7 +78,10 @@ EXTFUNC BOOL ABCC_API_SetAddress( UINT16 iSwitchValue );
 **
 ** Returns:
 **    True:  bSwitchValue will be the new baudrate
-**    False: Update of baudrate already in progress
+**    False: The value is not used and nothing is sent to the ABCC. The update
+**           of the baudrate is already in progress (this includes the network
+**           settings sequence started by ABCC_API_UserInitComplete()), or
+**           the command sequencer has no free resources. Try again later.
 **------------------------------------------------------------------------------
 */
 EXTFUNC BOOL ABCC_API_SetBaudrate( UINT8 bSwitchValue );
@@ -82,10 +95,14 @@ EXTFUNC BOOL ABCC_API_SetBaudrate( UINT8 bSwitchValue );
 **    eCommSettings2 - Settings for port 2
 **
 ** Returns:
-**    None
+**    True:  The settings will be the new Comm settings
+**    False: The values are not used and nothing is sent to the ABCC. The update
+**           of the Comm settings is already in progress (this includes the
+**           network settings sequence started by ABCC_API_UserInitComplete()),
+**           or the command sequencer has no free resources. Try again later.
 **------------------------------------------------------------------------------
 */
-EXTFUNC void ABCC_API_SetCommSettings( ABCC_API_CommSettingType eCommSettings1,
+EXTFUNC BOOL ABCC_API_SetCommSettings( ABCC_API_CommSettingType eCommSettings1,
                                        ABCC_API_CommSettingType eCommSettings2 );
 
 #endif  /* inclusion lock */

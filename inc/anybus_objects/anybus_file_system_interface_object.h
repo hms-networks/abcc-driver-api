@@ -72,7 +72,7 @@ typedef enum
 {
    ANB_FSI_WRITE_FILE_OK = 0,        /* File written completely. */
    ANB_FSI_WRITE_FILE_MODULE_ERROR,  /* The module rejected a command. */
-   ANB_FSI_WRITE_FILE_SOURCE_ERROR,  /* The read callback reported an error. */
+   ANB_FSI_WRITE_FILE_SOURCE_ERROR,  /* The read callback failed or overran. */
    ANB_FSI_WRITE_FILE_NO_RESOURCES,  /* A command could not be sent. */
    ANB_FSI_WRITE_FILE_FILE_EXISTS,   /* File exists, overwrite not allowed. */
    ANB_FSI_WRITE_FILE_ABORTED        /* Stopped by ANB_FSI_WriteFileAbort(). */
@@ -124,8 +124,26 @@ typedef void (*ANB_FSI_WriteFileDoneCbfType)( void* pxContext, ANB_FSI_WriteFile
 
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
 /*------------------------------------------------------------------------------
+** Return value of the read callback of ANB_FSI_WriteFile().
+**------------------------------------------------------------------------------
+*/
+typedef enum
+{
+   ANB_FSI_WRITE_FILE_READ_ERROR = 0,  /* The data could not be read. */
+   ANB_FSI_WRITE_FILE_READ_DONE,       /* The buffer has been filled. */
+   ANB_FSI_WRITE_FILE_READ_PENDING     /* The application fills the buffer. */
+}
+ANB_FSI_WriteFileReadResultType;
+
+/*------------------------------------------------------------------------------
 ** Read callback for ANB_FSI_WriteFile(). Provides the data to write in
 ** blocks.
+**
+** The callback either fills the buffer before it returns, or it takes the
+** ownership of the buffer and returns it later with
+** ANB_FSI_WriteFileBufferDone(). The latter allows the data to be fetched
+** asynchronously, for example from an external flash with DMA, without
+** blocking the driver.
 **
 ** On platforms with 16 bit chars (ABCC_SYS_16_BIT_CHAR), the data is stored with
 ** one octet per UINT8 element of the destination buffer (native format).
@@ -135,21 +153,39 @@ typedef void (*ANB_FSI_WriteFileDoneCbfType)( void* pxContext, ANB_FSI_WriteFile
 ** FileWrite command, and the callback cannot be rewound: the data that has not
 ** been accepted stays in the buffer and is sent first. The callback is called
 ** again only when the module has accepted all data of the previous call. The
-** buffer must not be used after the callback has returned.
+** application owns the buffer from the call until the callback returns
+** ANB_FSI_WRITE_FILE_READ_DONE or ANB_FSI_WRITE_FILE_READ_ERROR, or until
+** ANB_FSI_WriteFileBufferDone() has been called after the callback returned
+** ANB_FSI_WRITE_FILE_READ_PENDING. It must not be used after that.
+**
+** A magic cookie behind the buffer detects writes beyond 'iMaxSize'. It is
+** checked when the buffer is returned. If it is damaged, a fatal event
+** (ABCC_EC_MSG_BUFFER_CORRUPTED) is logged, as other memory is damaged as well,
+** and the transfer is ended with ANB_FSI_WRITE_FILE_SOURCE_ERROR. If the
+** callback reports a size larger than 'iMaxSize', or the application does so
+** in ANB_FSI_WriteFileBufferDone(), a warning is logged and the transfer is
+** ended with ANB_FSI_WRITE_FILE_SOURCE_ERROR.
 **------------------------------------------------------------------------------
 ** Arguments:
 **    pxContext - User context pointer passed to ANB_FSI_WriteFile().
 **    pbDest    - Destination buffer for the next block of data.
 **    iMaxSize  - Size of the destination buffer in octets.
 **    piSize    - Pointer to UINT16, set this to the number of octets stored in
-**                the buffer (1..iMaxSize). Set to 0 when the end of the data
-**                has been reached.
+**                the buffer (1..iMaxSize) if ANB_FSI_WRITE_FILE_READ_DONE is
+**                returned. Set to 0 when the end of the data has been reached.
+**                Not used if another value is returned.
 ** Returns:
-**    TRUE on success, FALSE if the data could not be read. The transfer is then
-**    ended with ANB_FSI_WRITE_FILE_SOURCE_ERROR.
+**    ANB_FSI_WRITE_FILE_READ_DONE if the buffer has been filled and '*piSize'
+**    is set.
+**    ANB_FSI_WRITE_FILE_READ_PENDING if the application has taken over the
+**    buffer and fills it later. The transfer waits until the application calls
+**    ANB_FSI_WriteFileBufferDone().
+**    ANB_FSI_WRITE_FILE_READ_ERROR if the data could not be read. The transfer
+**    is then ended with ANB_FSI_WRITE_FILE_SOURCE_ERROR. Any other value is
+**    handled as an error.
 **------------------------------------------------------------------------------
 */
-typedef BOOL (*ANB_FSI_WriteFileReadCbfType)( void* pxContext, UINT8* pbDest, UINT16 iMaxSize, UINT16* piSize );
+typedef ANB_FSI_WriteFileReadResultType (*ANB_FSI_WriteFileReadCbfType)( void* pxContext, UINT8* pbDest, UINT16 iMaxSize, UINT16* piSize );
 #endif /* ANB_FSI_WRITE_FILE_CBF_ENABLED */
 #endif /* ANB_FSI_WRITE_FILE_ENABLED */
 
@@ -496,6 +532,43 @@ EXTFUNC ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, ANB_
 EXTFUNC ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, const void* pxData, UINT32 lSize, void* pxContext, ANB_FSI_WriteFileDoneCbfType pnDone );
 #endif
 
+#if ANB_FSI_WRITE_FILE_CBF_ENABLED
+/*------------------------------------------------------------------------------
+** Return the buffer to the driver after the read callback of
+** ANB_FSI_WriteFile() has returned ANB_FSI_WRITE_FILE_READ_PENDING and the
+** application has filled the buffer.
+**
+** The transfer continues from within this function. It must be called from the
+** same context as ABCC_RunDriver() / ABCC_API_Run(), not from an interrupt, and
+** not from within the read callback (return ANB_FSI_WRITE_FILE_READ_DONE
+** there instead). The done callback of the transfer may be called from within
+** this function.
+**
+** If the transfer is aborted while the application owns the buffer, the abort
+** takes effect when this function is called.
+**------------------------------------------------------------------------------
+** Arguments:
+**    fSuccess - TRUE if the buffer has been filled, FALSE if the data could not
+**               be read. The transfer is then ended with
+**               ANB_FSI_WRITE_FILE_SOURCE_ERROR.
+**    iSize    - Number of octets stored in the buffer (1..iMaxSize of the read
+**               callback), 0 if the end of the data has been reached. Not used
+**               if 'fSuccess' is FALSE.
+** Returns:
+**    ABCC_EC_NO_ERROR on success.
+**    ABCC_EC_INCORRECT_STATE if the application does not own a buffer.
+**    ABCC_EC_PARAMETER_NOT_VALID if 'iSize' is larger than 'iMaxSize'. A
+**    warning is logged and the transfer is ended with
+**    ANB_FSI_WRITE_FILE_SOURCE_ERROR, as for a read callback that reports a too
+**    large size.
+**    ABCC_EC_MSG_BUFFER_CORRUPTED if the application has written beyond the
+**    buffer (magic cookie damaged). A fatal event is logged, and the transfer
+**    is ended with ANB_FSI_WRITE_FILE_SOURCE_ERROR.
+**------------------------------------------------------------------------------
+*/
+EXTFUNC ABCC_ErrorCodeType ANB_FSI_WriteFileBufferDone( BOOL fSuccess, UINT16 iSize );
+#endif /* ANB_FSI_WRITE_FILE_CBF_ENABLED */
+
 /*------------------------------------------------------------------------------
 ** Abort a running ANB_FSI_WriteFile() transfer.
 **
@@ -504,6 +577,10 @@ EXTFUNC ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, cons
 ** instance is deleted and the done callback is called with
 ** ANB_FSI_WRITE_FILE_ABORTED. A file that existed before is not deleted
 ** unless it was replaced (ANB_FSI_WRITE_FILE_OVERWRITE).
+**
+** If the application owns the buffer of the read callback (see
+** ANB_FSI_WriteFileBufferDone()), the abort takes effect when the buffer has
+** been returned.
 **------------------------------------------------------------------------------
 ** Arguments:
 **    -

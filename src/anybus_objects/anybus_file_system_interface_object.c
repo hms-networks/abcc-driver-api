@@ -79,6 +79,7 @@ typedef enum
    ANB_FSI_WF_ST_OLD_DELETE_WAIT,
    ANB_FSI_WF_ST_OPEN_WAIT,
    ANB_FSI_WF_ST_WRITE_WAIT,
+   ANB_FSI_WF_ST_READ_WAIT,
    ANB_FSI_WF_ST_CLOSE_WAIT,
    ANB_FSI_WF_ST_FILE_DELETE_WAIT,
    ANB_FSI_WF_ST_INST_DELETE_WAIT
@@ -126,9 +127,12 @@ typedef struct
    */
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
    ANB_FSI_WriteFileReadCbfType pnRead;
+   BOOL                         fReadPending;    /* The application owns abBlock */
+   UINT16                       iReadMax;        /* Size offered to the callback */
    UINT16                       iBlockSize;      /* Octets pending in abBlock */
    UINT16                       iBlockOffset;
    UINT8                        abBlock[ ABCC_CFG_MAX_MSG_SIZE ];
+   UINT8                        abCookie[ 2 ];   /* Directly behind abBlock */
 #else
    const UINT8*                 pbData;          /* Next octet to send, together */
    UINT16                       iDataOctet;      /* with an octet offset (0 or 1) */
@@ -144,6 +148,17 @@ anb_fsi_WriteFileType;
 **------------------------------------------------------------------------------
 */
 #define ANB_FSI_WF_FLAGS_MASK    ( ANB_FSI_WRITE_FILE_OVERWRITE | ANB_FSI_WRITE_FILE_KEEP_FRAG )
+
+#if ANB_FSI_WRITE_FILE_CBF_ENABLED
+/*------------------------------------------------------------------------------
+** Magic cookie behind the block buffer, to detect an application that writes
+** beyond the buffer it owns. It consists of two octets and not of one UINT16,
+** so that no padding between the buffer and the cookie can hide an overrun.
+**------------------------------------------------------------------------------
+*/
+#define ANB_FSI_WF_COOKIE_0      ( 0xA5 )
+#define ANB_FSI_WF_COOKIE_1      ( 0x5A )
+#endif
 #endif /* ANB_FSI_WRITE_FILE_ENABLED */
 
 /*******************************************************************************
@@ -552,7 +567,11 @@ static void anb_fsi_WriteFileReset( void )
    anb_fsi_sWriteFile.iBlockSize = 0;
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
    anb_fsi_sWriteFile.pnRead = NULL;
+   anb_fsi_sWriteFile.fReadPending = FALSE;
+   anb_fsi_sWriteFile.iReadMax = 0;
    anb_fsi_sWriteFile.iBlockOffset = 0;
+   anb_fsi_sWriteFile.abCookie[ 0 ] = ANB_FSI_WF_COOKIE_0;
+   anb_fsi_sWriteFile.abCookie[ 1 ] = ANB_FSI_WF_COOKIE_1;
 #else
    anb_fsi_sWriteFile.pbData = NULL;
    anb_fsi_sWriteFile.iDataOctet = 0;
@@ -624,31 +643,94 @@ static void anb_fsi_WriteFileFinish( void )
 
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
 /*------------------------------------------------------------------------------
-** Fill the block buffer with the next data from the read callback. Sets
-** 'iBlockSize' to the number of octets stored, 0 if there is no more data.
+** Check the magic cookie behind the block buffer. If it is damaged, the
+** application has written beyond the buffer, and the memory behind it is
+** damaged as well. This is logged as fatal, like a corrupted message buffer in
+** the driver. If the log handler returns, or fatal logging is disabled, the
+** caller ends the transfer.
+**------------------------------------------------------------------------------
+** Arguments:
+**    -
+** Returns:
+**    TRUE if the cookie is intact, FALSE if it is damaged.
+**------------------------------------------------------------------------------
+*/
+static BOOL anb_fsi_WriteFileCookieOk( void )
+{
+   if( ( anb_fsi_sWriteFile.abCookie[ 0 ] != ANB_FSI_WF_COOKIE_0 ) ||
+       ( anb_fsi_sWriteFile.abCookie[ 1 ] != ANB_FSI_WF_COOKIE_1 ) )
+   {
+      ABCC_LOG_FATAL( ABCC_EC_MSG_BUFFER_CORRUPTED,
+         ( ( (UINT32)anb_fsi_sWriteFile.abCookie[ 0 ] << 8 ) | (UINT32)anb_fsi_sWriteFile.abCookie[ 1 ] ),
+         "Write file buffer overrun, cookie: 0x%02x%02x\n",
+         (unsigned int)anb_fsi_sWriteFile.abCookie[ 0 ],
+         (unsigned int)anb_fsi_sWriteFile.abCookie[ 1 ] );
+      return( FALSE );
+   }
+
+   return( TRUE );
+}
+
+/*------------------------------------------------------------------------------
+** Fill the block buffer with the next data from the read callback. If the
+** callback fills the buffer, 'iBlockSize' is set to the number of octets
+** stored, 0 if there is no more data. If the callback takes over the buffer,
+** the data is delivered later by ANB_FSI_WriteFileBufferDone().
 **------------------------------------------------------------------------------
 ** Arguments:
 **    iMaxSize - Maximum number of octets to store.
 ** Returns:
-**    TRUE on success, FALSE if the read callback failed.
+**    ANB_FSI_WRITE_FILE_READ_DONE if the buffer has been filled,
+**    ANB_FSI_WRITE_FILE_READ_PENDING if the application fills it later,
+**    ANB_FSI_WRITE_FILE_READ_ERROR if the read callback failed.
 **------------------------------------------------------------------------------
 */
-static BOOL anb_fsi_WriteFileFillBlock( UINT16 iMaxSize )
+static ANB_FSI_WriteFileReadResultType anb_fsi_WriteFileFillBlock( UINT16 iMaxSize )
 {
-   UINT16 iSize;
+   ANB_FSI_WriteFileReadResultType eReadResult;
+   UINT16                          iSize;
 
    iSize = 0;
    anb_fsi_sWriteFile.iBlockOffset = 0;
 
-   if( !anb_fsi_sWriteFile.pnRead( anb_fsi_sWriteFile.pxContext, anb_fsi_sWriteFile.abBlock, iMaxSize, &iSize ) ||
-       ( iSize > iMaxSize ) )
+   eReadResult = anb_fsi_sWriteFile.pnRead( anb_fsi_sWriteFile.pxContext, anb_fsi_sWriteFile.abBlock, iMaxSize, &iSize );
+
+   if( ( eReadResult != ANB_FSI_WRITE_FILE_READ_PENDING ) && !anb_fsi_WriteFileCookieOk() )
    {
-      return( FALSE );
+      return( ANB_FSI_WRITE_FILE_READ_ERROR );
    }
 
-   anb_fsi_sWriteFile.iBlockSize = iSize;
+   switch( eReadResult )
+   {
+      case ANB_FSI_WRITE_FILE_READ_DONE:
+      {
+         if( iSize > iMaxSize )
+         {
+            ABCC_LOG_WARNING( ABCC_EC_PARAMETER_NOT_VALID,
+               (UINT32)iSize,
+               "Write file read callback size %u > buffer size %u\n",
+               (unsigned int)iSize,
+               (unsigned int)iMaxSize );
+            eReadResult = ANB_FSI_WRITE_FILE_READ_ERROR;
+         }
+         else
+         {
+            anb_fsi_sWriteFile.iBlockSize = iSize;
+         }
+         break;
+      }
 
-   return( TRUE );
+      case ANB_FSI_WRITE_FILE_READ_PENDING:
+         anb_fsi_sWriteFile.iReadMax = iMaxSize;
+         break;
+
+      case ANB_FSI_WRITE_FILE_READ_ERROR:
+      default:
+         eReadResult = ANB_FSI_WRITE_FILE_READ_ERROR;
+         break;
+   }
+
+   return( eReadResult );
 }
 #else
 /*------------------------------------------------------------------------------
@@ -692,9 +774,10 @@ static void anb_fsi_WriteFileAdvance( UINT16 iOctets )
 **    -
 ** Returns:
 **    ABCC_EC_NO_ERROR if a command was sent or no more data is available
-**    (see 'fSourceDone'). Otherwise the error from ANB_FSI_FileWrite(), or
-**    ABCC_EC_INTERNAL_ERROR if the read callback failed (the result is then
-**    already stored).
+**    (see 'fSourceDone'), or if the application has taken over the buffer of
+**    the read callback (see 'fReadPending'). Otherwise the error from
+**    ANB_FSI_FileWrite(), or ABCC_EC_INTERNAL_ERROR if the read callback failed
+**    (the result is then already stored).
 **------------------------------------------------------------------------------
 */
 static ABCC_ErrorCodeType anb_fsi_WriteFileSendBlock( void )
@@ -702,10 +785,19 @@ static ABCC_ErrorCodeType anb_fsi_WriteFileSendBlock( void )
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
    if( anb_fsi_sWriteFile.iBlockSize == 0 )
    {
-      if( !anb_fsi_WriteFileFillBlock( ABCC_GetMaxMessageSize() ) )
+      switch( anb_fsi_WriteFileFillBlock( ABCC_GetMaxMessageSize() ) )
       {
-         anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
-         return( ABCC_EC_INTERNAL_ERROR );
+         case ANB_FSI_WRITE_FILE_READ_DONE:
+            break;
+
+         case ANB_FSI_WRITE_FILE_READ_PENDING:
+            anb_fsi_sWriteFile.fReadPending = TRUE;
+            return( ABCC_EC_NO_ERROR );
+
+         case ANB_FSI_WRITE_FILE_READ_ERROR:
+         default:
+            anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
+            return( ABCC_EC_INTERNAL_ERROR );
       }
 
       if( anb_fsi_sWriteFile.iBlockSize == 0 )
@@ -834,6 +926,13 @@ static void anb_fsi_WriteFileContinue( void )
        !anb_fsi_sWriteFile.fSourceDone )
    {
       eError = anb_fsi_WriteFileSendBlock();
+#if ANB_FSI_WRITE_FILE_CBF_ENABLED
+      if( ( eError == ABCC_EC_NO_ERROR ) && anb_fsi_sWriteFile.fReadPending )
+      {
+         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_READ_WAIT;
+         return;
+      }
+#endif
       if( ( eError == ABCC_EC_NO_ERROR ) && !anb_fsi_sWriteFile.fSourceDone )
       {
          anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_WRITE_WAIT;
@@ -1946,6 +2045,67 @@ ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, const void* 
    anb_fsi_sWriteFile.lRemaining = lSize;
 
    return( anb_fsi_WriteFileStart( pacName, iFlags, pxContext, pnDone ) );
+}
+#endif /* ANB_FSI_WRITE_FILE_CBF_ENABLED */
+
+#if ANB_FSI_WRITE_FILE_CBF_ENABLED
+ABCC_ErrorCodeType ANB_FSI_WriteFileBufferDone( BOOL fSuccess, UINT16 iSize )
+{
+   if( !anb_fsi_sWriteFile.fReadPending )
+   {
+      return( ABCC_EC_INCORRECT_STATE );
+   }
+
+   if( !anb_fsi_WriteFileCookieOk() )
+   {
+      /*
+      ** The application wrote beyond the buffer, end the transfer.
+      */
+      anb_fsi_sWriteFile.fReadPending = FALSE;
+      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
+      anb_fsi_WriteFileContinue();
+      return( ABCC_EC_MSG_BUFFER_CORRUPTED );
+   }
+
+   if( fSuccess && ( iSize > anb_fsi_sWriteFile.iReadMax ) )
+   {
+      ABCC_LOG_WARNING( ABCC_EC_PARAMETER_NOT_VALID,
+         (UINT32)iSize,
+         "Write file buffer size %u > buffer size %u\n",
+         (unsigned int)iSize,
+         (unsigned int)anb_fsi_sWriteFile.iReadMax );
+      /*
+      ** The same as for a read callback that reports a too large size, the
+      ** transfer is ended.
+      */
+      anb_fsi_sWriteFile.fReadPending = FALSE;
+      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
+      anb_fsi_WriteFileContinue();
+      return( ABCC_EC_PARAMETER_NOT_VALID );
+   }
+
+   anb_fsi_sWriteFile.fReadPending = FALSE;
+
+   if( fSuccess )
+   {
+      anb_fsi_sWriteFile.iBlockSize = iSize;
+      if( iSize == 0 )
+      {
+         anb_fsi_sWriteFile.fSourceDone = TRUE;
+      }
+   }
+   else
+   {
+      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
+   }
+
+   /*
+   ** Send the data, or end the transfer if this was the last block, or the
+   ** source failed, or an abort is pending.
+   */
+   anb_fsi_WriteFileContinue();
+
+   return( ABCC_EC_NO_ERROR );
 }
 #endif /* ANB_FSI_WRITE_FILE_CBF_ENABLED */
 

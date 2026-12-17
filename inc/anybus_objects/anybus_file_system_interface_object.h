@@ -63,6 +63,96 @@ ANB_FSI_DirEntryType;
 */
 typedef void (*ANB_FSI_CompletionCbfType)( UINT16 iInstance, ABP_MsgErrorCodeType eMsgResult, UINT8 bFsiError );
 
+#if ANB_FSI_WRITE_FILE_ENABLED
+/*------------------------------------------------------------------------------
+** Result of a complete file write, see ANB_FSI_WriteFile().
+**------------------------------------------------------------------------------
+*/
+typedef enum
+{
+   ANB_FSI_WRITE_FILE_OK = 0,        /* File written completely. */
+   ANB_FSI_WRITE_FILE_MODULE_ERROR,  /* The module rejected a command. */
+   ANB_FSI_WRITE_FILE_SOURCE_ERROR,  /* The read callback reported an error. */
+   ANB_FSI_WRITE_FILE_NO_RESOURCES,  /* A command could not be sent. */
+   ANB_FSI_WRITE_FILE_FILE_EXISTS,   /* File exists, overwrite not allowed. */
+   ANB_FSI_WRITE_FILE_ABORTED        /* Stopped by ANB_FSI_WriteFileAbort(). */
+}
+ANB_FSI_WriteFileResultType;
+
+/*------------------------------------------------------------------------------
+** Flags for ANB_FSI_WriteFile(). Combine with
+** bitwise OR. All other bits are reserved for future use and must be 0,
+** otherwise the call is rejected with ABCC_EC_PARAMETER_NOT_VALID.
+**------------------------------------------------------------------------------
+*/
+/*
+** Replace the file if it already exists. Without this flag the transfer ends
+** with ANB_FSI_WRITE_FILE_FILE_EXISTS.
+*/
+#define ANB_FSI_WRITE_FILE_OVERWRITE      ( 0x0001 )
+/*
+** Do not change the SPI message fragment size for the transfer, so the SPI
+** frame size stays constant. Only relevant if
+** ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN is enabled, otherwise ignored.
+*/
+#define ANB_FSI_WRITE_FILE_KEEP_FRAG      ( 0x0002 )
+
+/*------------------------------------------------------------------------------
+** Completion callback for ANB_FSI_WriteFile().
+** Called once when the transfer has ended, after the file has been closed and
+** the FSI instance deleted. A new transfer may be started from the callback.
+**
+** If the transfer did not complete successfully, the partially written file
+** is deleted from the module (best effort). A file that existed before is not
+** deleted unless it was replaced (ANB_FSI_WRITE_FILE_OVERWRITE).
+**------------------------------------------------------------------------------
+** Arguments:
+**    pxContext     - User context pointer passed to ANB_FSI_WriteFile().
+**    eResult       - Result of the transfer.
+**    eMsgResult    - Error code of the first failed FSI command if 'eResult' is
+**                    ANB_FSI_WRITE_FILE_MODULE_ERROR, otherwise
+**                    ABP_ERR_NO_ERROR.
+**    bFsiError     - Object-specific error code (ABP_FSI_ERR_...) if
+**                    'eMsgResult' is ABP_ERR_OBJ_SPECIFIC, otherwise 0.
+**    lBytesWritten - Number of octets the module has accepted. Valid also if
+**                    the transfer failed or was aborted.
+** Returns:
+**    -
+**------------------------------------------------------------------------------
+*/
+typedef void (*ANB_FSI_WriteFileDoneCbfType)( void* pxContext, ANB_FSI_WriteFileResultType eResult, ABP_MsgErrorCodeType eMsgResult, UINT8 bFsiError, UINT32 lBytesWritten );
+
+#if ANB_FSI_WRITE_FILE_CBF_ENABLED
+/*------------------------------------------------------------------------------
+** Read callback for ANB_FSI_WriteFile(). Provides the data to write in
+** blocks.
+**
+** On platforms with 16 bit chars (ABCC_SYS_16_BIT_CHAR), the data is stored with
+** one octet per UINT8 element of the destination buffer (native format).
+**
+** The destination buffer is an internal static buffer of ABCC_CFG_MAX_MSG_SIZE
+** octets. It is needed because the module may accept less data than sent in a
+** FileWrite command, and the callback cannot be rewound: the data that has not
+** been accepted stays in the buffer and is sent first. The callback is called
+** again only when the module has accepted all data of the previous call. The
+** buffer must not be used after the callback has returned.
+**------------------------------------------------------------------------------
+** Arguments:
+**    pxContext - User context pointer passed to ANB_FSI_WriteFile().
+**    pbDest    - Destination buffer for the next block of data.
+**    iMaxSize  - Size of the destination buffer in octets.
+**    piSize    - Pointer to UINT16, set this to the number of octets stored in
+**                the buffer (1..iMaxSize). Set to 0 when the end of the data
+**                has been reached.
+** Returns:
+**    TRUE on success, FALSE if the data could not be read. The transfer is then
+**    ended with ANB_FSI_WRITE_FILE_SOURCE_ERROR.
+**------------------------------------------------------------------------------
+*/
+typedef BOOL (*ANB_FSI_WriteFileReadCbfType)( void* pxContext, UINT8* pbDest, UINT16 iMaxSize, UINT16* piSize );
+#endif /* ANB_FSI_WRITE_FILE_CBF_ENABLED */
+#endif /* ANB_FSI_WRITE_FILE_ENABLED */
+
 /*******************************************************************************
 ** Public globals
 ********************************************************************************
@@ -334,6 +424,96 @@ EXTFUNC ABCC_ErrorCodeType ANB_FSI_DirectoryCreate( UINT16 iInstance, char* pacN
 **------------------------------------------------------------------------------
 */
 EXTFUNC ABCC_ErrorCodeType ANB_FSI_DirectoryChange( UINT16 iInstance, char* pacName, ANB_FSI_CompletionCbfType pnCallback );
+
+#if ANB_FSI_WRITE_FILE_ENABLED
+/*------------------------------------------------------------------------------
+** Write a complete file to the file system of the module with a single call,
+** for example a module firmware file.
+**
+** The function creates an FSI instance, checks if the file exists, opens the
+** file for writing, writes the data in blocks, closes the file and deletes the
+** instance. The operation is asynchronous, the result is reported in the done
+** callback. Only one transfer can be active at a time.
+**
+** The data source is selected at compile time with
+** ANB_FSI_WRITE_FILE_CBF_ENABLED, which also defines the parameters:
+** - 0 (default): the data is a memory buffer ('pxData' and 'lSize').
+** - 1: the data is provided block by block by a read callback ('pnRead'). The
+**   data does not need to be available in memory as a whole. The callback is
+**   called each time a new block is needed, from the context of the FSI
+**   response handling (ABCC_RunDriver()). It must not block for long. It is
+**   not called again until the module has accepted all data of the previous
+**   block. Data that is only partly accepted is kept in an internal static
+**   block buffer of ABCC_CFG_MAX_MSG_SIZE octets. The memory buffer source
+**   does not need this buffer, as it is copied directly into the messages.
+**
+** The file name, the data buffer and the context must remain valid and
+** unchanged until the done callback has been called.
+**
+** On platforms with 16 bit chars (ABCC_SYS_16_BIT_CHAR) a data buffer is octet
+** packed, two octets per UINT16, and 'lSize' counts octets.
+**
+** If the file already exists the transfer ends with
+** ANB_FSI_WRITE_FILE_FILE_EXISTS and the file is left untouched,
+** unless ANB_FSI_WRITE_FILE_OVERWRITE is set in 'iFlags'. The existing file is
+** then deleted before the new one is written. The check opens the file for
+** reading: a failing open is taken as "file does not exist", as the module does
+** not report the reason.
+**
+** If ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN is enabled, the SPI message fragment
+** size is set to ABCC_CFG_SPI_MAX_MSG_FRAG_LEN for the duration of the transfer
+** and set back to the previous value, as given by ABCC_GetMsgFragSize(), before
+** the done callback is called. This can be suppressed with
+** ANB_FSI_WRITE_FILE_KEEP_FRAG, to keep the SPI frame size constant. The
+** application should not change the fragment size while a transfer is active.
+**------------------------------------------------------------------------------
+** Arguments:
+**    pacName   - Path + name of the file, relative to the current path.
+**    iFlags    - Bitwise OR of ANB_FSI_WRITE_FILE_OVERWRITE and
+**                ANB_FSI_WRITE_FILE_KEEP_FRAG. Reserved bits must be 0.
+**    pxData    - Pointer to the data to write (memory buffer source only).
+**    lSize     - Number of octets to write (> 0, memory buffer source only).
+**    pnRead    - Read callback providing the data (read callback source
+**                only).
+**    pxContext - User context pointer, passed to the read callback and to the
+**                done callback. May be NULL.
+**    pnDone    - Done callback.
+** Returns:
+**    ABCC_EC_NO_ERROR if the transfer was started, the result is then reported
+**    via the done callback.
+**    ABCC_EC_UNEXPECTED_NULL_PTR if 'pacName', 'pnDone', 'pxData' (memory
+**    buffer source) or 'pnRead' (read callback source) is NULL.
+**    ABCC_EC_PARAMETER_NOT_VALID if the file name is not valid, 'lSize' is 0 or
+**    reserved flags are set.
+**    ABCC_EC_NO_RESOURCES if a transfer is already active, or
+**    ABCC_EC_OUT_OF_MSG_BUFFERS if no message could be sent.
+**    The done callback is not called if an error is returned.
+**------------------------------------------------------------------------------
+*/
+#if ANB_FSI_WRITE_FILE_CBF_ENABLED
+EXTFUNC ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, ANB_FSI_WriteFileReadCbfType pnRead, void* pxContext, ANB_FSI_WriteFileDoneCbfType pnDone );
+#else
+EXTFUNC ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, const void* pxData, UINT32 lSize, void* pxContext, ANB_FSI_WriteFileDoneCbfType pnDone );
+#endif
+
+/*------------------------------------------------------------------------------
+** Abort a running ANB_FSI_WriteFile() transfer.
+**
+** The command that is already sent to the module is completed first. After
+** that the file is closed and the partially written file deleted, the FSI
+** instance is deleted and the done callback is called with
+** ANB_FSI_WRITE_FILE_ABORTED. A file that existed before is not deleted
+** unless it was replaced (ANB_FSI_WRITE_FILE_OVERWRITE).
+**------------------------------------------------------------------------------
+** Arguments:
+**    -
+** Returns:
+**    ABCC_EC_NO_ERROR if the abort was requested.
+**    ABCC_EC_INCORRECT_STATE if no transfer is active.
+**------------------------------------------------------------------------------
+*/
+EXTFUNC ABCC_ErrorCodeType ANB_FSI_WriteFileAbort( void );
+#endif /* ANB_FSI_WRITE_FILE_ENABLED */
 
 #endif /* ANB_FSI_OBJ_ENABLE */
 

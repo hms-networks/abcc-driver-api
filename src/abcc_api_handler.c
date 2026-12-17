@@ -1321,6 +1321,11 @@ ABCC_ErrorCodeType ABCC_API_SetMsgFragSize( const UINT16 iReqMsgFragSize )
 {
    return( ABCC_SetMsgFragSize( iReqMsgFragSize ) );
 }
+
+UINT16 ABCC_API_GetMsgFragSize( void )
+{
+   return( ABCC_GetMsgFragSize() );
+}
 #endif // ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN
 
 ABP_AnbStateType ABCC_API_AnbState( void )

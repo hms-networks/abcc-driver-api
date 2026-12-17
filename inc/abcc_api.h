@@ -142,6 +142,31 @@ EXTFUNC void ABCC_API_Restart( void );
 **------------------------------------------------------------------------------
 */
 EXTFUNC ABCC_ErrorCodeType ABCC_API_SetMsgFragSize( const UINT16 iReqMsgFragSize );
+
+/*------------------------------------------------------------------------------
+** Returns the message fragment size for the SPI frames that is currently used.
+** This function applies to SPI mode only.
+**
+** If a new size has been requested with ABCC_API_SetMsgFragSize() but is not
+** yet used in the SPI frame, the requested size is returned.
+**
+** The SPI frame uses whole words, so an odd size is returned rounded up to the
+** next even number.
+**
+** Can be used to remember the size before a temporary change, so that it can
+** be restored with ABCC_API_SetMsgFragSize() afterwards.
+**
+** The function must not be called before the driver has been started. In other
+** operating modes than SPI the function returns 0.
+**------------------------------------------------------------------------------
+** Arguments:
+**    None.
+**
+** Returns:
+**    Message fragment size in bytes, or 0 if not in SPI mode.
+**------------------------------------------------------------------------------
+*/
+EXTFUNC UINT16 ABCC_API_GetMsgFragSize( void );
 #endif // ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN
 
 /*------------------------------------------------------------------------------

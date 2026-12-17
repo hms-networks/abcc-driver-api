@@ -166,8 +166,6 @@ anb_fsi_WriteFileType;
 ********************************************************************************
 */
 
-static ABCC_ErrorCodeType anb_fsi_FileWriteSend( UINT16 iInstance, const void* pxSrc, UINT16 iSrcOctetOffset, BOOL fPacked, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback );
-
 /*******************************************************************************
 ** Private Globals
 ********************************************************************************
@@ -468,8 +466,111 @@ static void anb_fsi_MsgResponseHandler( ABP_MsgType* psMsg )
    return;
 }
 
+/*------------------------------------------------------------------------------
+** Send a FileWrite command. Common part of ANB_FSI_FileWrite() and the complete
+** file write.
+**------------------------------------------------------------------------------
+** Arguments:
+**    iInstance       - FSI instance number to use.
+**    pxSrc           - Source of the data.
+**    iSrcOctetOffset - Octet offset in the source, only used if 'fPacked'.
+**    fPacked         - TRUE if the source is octet packed (two octets per
+**                      UINT16 on platforms with 16 bit chars), FALSE if it is
+**                      in native format (one octet per UINT8).
+**    iReqSize        - Number of octets to write.
+**    piActSize       - See ANB_FSI_FileWrite().
+**    pnCallback      - Completion callback.
+** Returns:
+**    See ANB_FSI_FileWrite().
+**------------------------------------------------------------------------------
+*/
+static ABCC_ErrorCodeType anb_fsi_FileWriteSend( UINT16 iInstance, const void* pxSrc, UINT16 iSrcOctetOffset, BOOL fPacked, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
+{
+   ABP_MsgType* psMsg;
+   anb_fsi_TransactionEntryType* psEntry;
+
+   if( ( iInstance == 0 ) ||
+      ( pxSrc == NULL ) ||
+      ( iReqSize == 0 ) ||
+      ( iReqSize > ABCC_CFG_MAX_MSG_SIZE ) ||
+      ( piActSize == NULL ) ||
+      ( pnCallback == NULL ) )
+   {
+      return( ABCC_EC_PARAMETER_NOT_VALID );
+   }
+
+   psEntry = anb_fsi_AllocTransactionEntry();
+   if( !psEntry )
+   {
+      return( ABCC_EC_NO_RESOURCES );
+   }
+
+   psMsg = ABCC_GetCmdMsgBuffer();
+   if( psMsg == NULL )
+   {
+      anb_fsi_FreeTransactionEntry( psEntry );
+      return( ABCC_EC_OUT_OF_MSG_BUFFERS );
+   }
+
+   ABCC_SetMsgHeader( psMsg, ABP_OBJ_NUM_FSI, iInstance, 0, ABP_FSI_CMD_FILE_WRITE, iReqSize, ABCC_GetNewSourceId() );
+   ABCC_SetMsgCmdExt( psMsg, 0 );
+   if( fPacked )
+   {
+      ABCC_PORT_CopyOctets( ABCC_GetMsgDataPtr( psMsg ), 0, pxSrc, iSrcOctetOffset, iReqSize );
+   }
+   else
+   {
+      ABCC_SetMsgString( psMsg, (const char*) pxSrc, iReqSize, 0 );
+   }
+
+   psEntry->bSrcId = ABCC_GetMsgSourceId( psMsg );
+   psEntry->pnCallback = pnCallback;
+   psEntry->uArgs.sFWrite.piActualSize = piActSize;
+
+   if( ABCC_SendCmdMsg( psMsg, anb_fsi_MsgResponseHandler ) != ABCC_EC_NO_ERROR )
+   {
+      ABCC_ReturnMsgBuffer( &psMsg );
+      anb_fsi_FreeTransactionEntry( psEntry );
+      return( ABCC_EC_NO_RESOURCES );
+   }
+
+   return( ABCC_EC_NO_ERROR );
+}
+
 #if ANB_FSI_WRITE_FILE_ENABLED
 static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eMsgResult, UINT8 bFsiError );
+
+/*------------------------------------------------------------------------------
+** Common checks of the parameters shared by the write functions.
+**------------------------------------------------------------------------------
+** Arguments:
+**    pacName - Path + name of the file.
+**    iFlags  - ANB_FSI_WRITE_FILE_... flags.
+**    pnDone  - Done callback.
+** Returns:
+**    ABCC_EC_NO_ERROR if the parameters and the state allow to start a write.
+**------------------------------------------------------------------------------
+*/
+static ABCC_ErrorCodeType anb_fsi_WriteFileCheckStart( const char* pacName, UINT16 iFlags, ANB_FSI_WriteFileDoneCbfType pnDone )
+{
+   if( ( pacName == NULL ) || ( pnDone == NULL ) )
+   {
+      return( ABCC_EC_UNEXPECTED_NULL_PTR );
+   }
+
+   if( ( anb_fsi_ValidateFilePathName( pacName ) == 0 ) ||
+      ( ( iFlags & (UINT16) ~ANB_FSI_WF_FLAGS_MASK ) != 0 ) )
+   {
+      return( ABCC_EC_PARAMETER_NOT_VALID );
+   }
+
+   if( anb_fsi_sWriteFile.eState != ANB_FSI_WF_ST_IDLE )
+   {
+      return( ABCC_EC_NO_RESOURCES );
+   }
+
+   return( ABCC_EC_NO_ERROR );
+}
 
 #if ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN
 /*------------------------------------------------------------------------------
@@ -1608,77 +1709,6 @@ ABCC_ErrorCodeType ANB_FSI_FileRead( UINT16 iInstance, UINT8* pbDest, UINT16 iRe
    return( ABCC_EC_NO_ERROR );
 }
 
-/*------------------------------------------------------------------------------
-** Send a FileWrite command. Common part of ANB_FSI_FileWrite() and the complete
-** file write.
-**------------------------------------------------------------------------------
-** Arguments:
-**    iInstance       - FSI instance number to use.
-**    pxSrc           - Source of the data.
-**    iSrcOctetOffset - Octet offset in the source, only used if 'fPacked'.
-**    fPacked         - TRUE if the source is octet packed (two octets per
-**                      UINT16 on platforms with 16 bit chars), FALSE if it is
-**                      in native format (one octet per UINT8).
-**    iReqSize        - Number of octets to write.
-**    piActSize       - See ANB_FSI_FileWrite().
-**    pnCallback      - Completion callback.
-** Returns:
-**    See ANB_FSI_FileWrite().
-**------------------------------------------------------------------------------
-*/
-static ABCC_ErrorCodeType anb_fsi_FileWriteSend( UINT16 iInstance, const void* pxSrc, UINT16 iSrcOctetOffset, BOOL fPacked, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
-{
-   ABP_MsgType*                  psMsg;
-   anb_fsi_TransactionEntryType* psEntry;
-
-   if( ( iInstance == 0 ) ||
-       ( pxSrc == NULL ) ||
-       ( iReqSize == 0 ) ||
-       ( iReqSize > ABCC_CFG_MAX_MSG_SIZE ) ||
-       ( piActSize == NULL ) ||
-       ( pnCallback == NULL ) )
-   {
-      return( ABCC_EC_PARAMETER_NOT_VALID );
-   }
-
-   psEntry = anb_fsi_AllocTransactionEntry();
-   if( !psEntry )
-   {
-      return( ABCC_EC_NO_RESOURCES );
-   }
-
-   psMsg = ABCC_GetCmdMsgBuffer();
-   if( psMsg == NULL )
-   {
-      anb_fsi_FreeTransactionEntry( psEntry );
-      return( ABCC_EC_OUT_OF_MSG_BUFFERS );
-   }
-
-   ABCC_SetMsgHeader( psMsg, ABP_OBJ_NUM_FSI, iInstance, 0, ABP_FSI_CMD_FILE_WRITE, iReqSize, ABCC_GetNewSourceId() );
-   ABCC_SetMsgCmdExt( psMsg, 0 );
-   if( fPacked )
-   {
-      ABCC_PORT_CopyOctets( ABCC_GetMsgDataPtr( psMsg ), 0, pxSrc, iSrcOctetOffset, iReqSize );
-   }
-   else
-   {
-      ABCC_SetMsgString( psMsg, (const char*)pxSrc, iReqSize, 0 );
-   }
-
-   psEntry->bSrcId = ABCC_GetMsgSourceId( psMsg );
-   psEntry->pnCallback = pnCallback;
-   psEntry->uArgs.sFWrite.piActualSize = piActSize;
-
-   if( ABCC_SendCmdMsg( psMsg, anb_fsi_MsgResponseHandler ) != ABCC_EC_NO_ERROR )
-   {
-      ABCC_ReturnMsgBuffer( &psMsg );
-      anb_fsi_FreeTransactionEntry( psEntry );
-      return( ABCC_EC_NO_RESOURCES );
-   }
-
-   return( ABCC_EC_NO_ERROR );
-}
-
 ABCC_ErrorCodeType ANB_FSI_FileWrite( UINT16 iInstance, UINT8* pbSrc, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
 {
    return( anb_fsi_FileWriteSend( iInstance, pbSrc, 0, FALSE, iReqSize, piActSize, pnCallback ) );
@@ -1967,37 +1997,6 @@ ABCC_ErrorCodeType ANB_FSI_DirectoryChange( UINT16 iInstance, char* pacName, ANB
 }
 
 #if ANB_FSI_WRITE_FILE_ENABLED
-/*------------------------------------------------------------------------------
-** Common checks of the parameters shared by the write functions.
-**------------------------------------------------------------------------------
-** Arguments:
-**    pacName - Path + name of the file.
-**    iFlags  - ANB_FSI_WRITE_FILE_... flags.
-**    pnDone  - Done callback.
-** Returns:
-**    ABCC_EC_NO_ERROR if the parameters and the state allow to start a write.
-**------------------------------------------------------------------------------
-*/
-static ABCC_ErrorCodeType anb_fsi_WriteFileCheckStart( const char* pacName, UINT16 iFlags, ANB_FSI_WriteFileDoneCbfType pnDone )
-{
-   if( ( pacName == NULL ) || ( pnDone == NULL ) )
-   {
-      return( ABCC_EC_UNEXPECTED_NULL_PTR );
-   }
-
-   if( ( anb_fsi_ValidateFilePathName( pacName ) == 0 ) ||
-       ( ( iFlags & (UINT16)~ANB_FSI_WF_FLAGS_MASK ) != 0 ) )
-   {
-      return( ABCC_EC_PARAMETER_NOT_VALID );
-   }
-
-   if( anb_fsi_sWriteFile.eState != ANB_FSI_WF_ST_IDLE )
-   {
-      return( ABCC_EC_NO_RESOURCES );
-   }
-
-   return( ABCC_EC_NO_ERROR );
-}
 
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
 ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, ANB_FSI_WriteFileReadCbfType pnRead, void* pxContext, ANB_FSI_WriteFileDoneCbfType pnDone )

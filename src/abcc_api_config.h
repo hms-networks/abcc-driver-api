@@ -227,6 +227,79 @@
 #endif
 
 /*------------------------------------------------------------------------------
+** #define ANB_FSI_WRITE_FILE_ENABLED   1 - Enable / 0 - Disable
+**
+** Enables writing of a complete file (for example a module firmware file) to
+** the file system of the module with a single call. The function creates an FSI
+** instance, checks if the file exists, opens the file, writes the data in
+** blocks, closes the file and deletes the instance. The result is reported
+** asynchronously through a completion callback. ANB_FSI_WriteFileAbort()
+** cancels a running transfer. The data source (memory buffer or read callback)
+** is selected with ANB_FSI_WRITE_FILE_CBF_ENABLED below.
+**
+** The code also serves as an example of how to use the ANB FSI functions for
+** own use cases.
+**
+** With ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN enabled, the SPI message fragment size
+** is raised to ABCC_CFG_SPI_MAX_MSG_FRAG_LEN during the transfer and set back
+** afterwards, unless this is suppressed with a flag in the call.
+**
+** Requires ANB_FSI_OBJ_ENABLE. Disabled by default.
+**
+** NOTE: With a memory buffer as data source, the data is copied directly into
+** the command messages and no additional buffer is needed. With a read
+** callback as data source, a static block buffer of ABCC_CFG_MAX_MSG_SIZE
+** octets is used.
+**------------------------------------------------------------------------------
+*/
+#ifndef ANB_FSI_WRITE_FILE_ENABLED
+   #define ANB_FSI_WRITE_FILE_ENABLED              0
+#endif
+
+#if ANB_FSI_WRITE_FILE_ENABLED && !ANB_FSI_OBJ_ENABLE
+   #error "ANB_FSI_WRITE_FILE_ENABLED requires ANB_FSI_OBJ_ENABLE"
+#endif
+
+/*------------------------------------------------------------------------------
+** #define ANB_FSI_WRITE_FILE_CBF_ENABLED   1 - Enable / 0 - Disable
+**
+** Selects the data source of ANB_FSI_WriteFile(). The parameters of the
+** function depend on this setting, only the selected source is compiled.
+**
+** 0 - The data to write is a memory buffer, given by a pointer and a size.
+**     This is the default.
+** 1 - The data to write is provided block by block by a read callback
+**     function. The data does not need to be available in memory as a whole.
+**------------------------------------------------------------------------------
+*/
+#ifndef ANB_FSI_WRITE_FILE_CBF_ENABLED
+   #define ANB_FSI_WRITE_FILE_CBF_ENABLED          0
+#endif
+
+/*------------------------------------------------------------------------------
+** #define ANB_FSI_WRITE_FILE_SEND_RETRIES   ( 0 - 255 )
+**
+** Number of times ANB_FSI_WriteFile() tries to send a command again, if it
+** could not be sent because message buffers or other resources were missing.
+** The next try is made at the next call of ABCC_API_Run(). The counter is
+** restored after each command that was sent. If the command still cannot be
+** sent, the transfer ends with ANB_FSI_WRITE_FILE_NO_RESOURCES, and the clean
+** up (closing and deleting the file, deleting the FSI instance) is done in the
+** same way, with the same number of retries for each command.
+**
+** This includes the first command, which is also sent by ABCC_API_Run().
+**
+** Default is 0, no retries.
+**------------------------------------------------------------------------------
+*/
+#ifndef ANB_FSI_WRITE_FILE_SEND_RETRIES
+   #define ANB_FSI_WRITE_FILE_SEND_RETRIES         ( 0 )
+#endif
+#if ( ANB_FSI_WRITE_FILE_SEND_RETRIES < 0 ) || ( ANB_FSI_WRITE_FILE_SEND_RETRIES > 255 )
+   #error "ANB_FSI_WRITE_FILE_SEND_RETRIES must be in the range 0 to 255"
+#endif
+
+/*------------------------------------------------------------------------------
 ** Application data Object (0xFE)
 ** This object is required and always enabled.
 **------------------------------------------------------------------------------

@@ -1088,6 +1088,9 @@ ABCC_ErrorCodeType ABCC_API_Run( void )
 
       if( eErrorCode == ABCC_EC_NO_ERROR )
       {
+#if ANB_FSI_WRITE_FILE_ENABLED
+         ANB_FSI_WriteFileRun();
+#endif
          ABCC_API_CbfCyclicalProcessing();
       }
 

@@ -136,6 +136,7 @@ typedef struct
    UINT8                        bRetriesLeft;    /* For the command to send */
    BOOL                         fAbortRequested;
    BOOL                         fDataComplete;   /* All data accepted */
+   BOOL                         fModuleReset;    /* Restart during the write */
    char*                        pacName;
    void*                        pxContext;       /* For the callbacks */
    ANB_FSI_WriteFileDoneCbfType pnDone;
@@ -657,6 +658,7 @@ static void anb_fsi_WriteFileReset( void )
    anb_fsi_sWriteFile.bRetriesLeft = ANB_FSI_WRITE_FILE_SEND_RETRIES;
    anb_fsi_sWriteFile.fAbortRequested = FALSE;
    anb_fsi_sWriteFile.fDataComplete = FALSE;
+   anb_fsi_sWriteFile.fModuleReset = FALSE;
    anb_fsi_sWriteFile.pacName = NULL;
    anb_fsi_sWriteFile.pxContext = NULL;
    anb_fsi_sWriteFile.pnDone = NULL;
@@ -745,6 +747,81 @@ static void anb_fsi_WriteFileFinish( void )
    pnDone( pxContext, eResult, eMsgResult, bFsiError, lBytesWritten );
 
    return;
+}
+
+/*------------------------------------------------------------------------------
+** Called when the driver is (re)started. Without a write the data is reset.
+** During a write the module and its FSI instance are gone, so no clean up is
+** possible. The write is ended by anb_fsi_WriteFileRunState() with the result
+** ANB_FSI_WRITE_FILE_MODULE_RESET, but only after the application has returned
+** the buffer of the read callback, which may still be filled by DMA. Until the
+** done callback has been called, a new write is refused.
+**------------------------------------------------------------------------------
+** Arguments:
+**    -
+** Returns:
+**    -
+**------------------------------------------------------------------------------
+*/
+static void anb_fsi_WriteFileRestart( void )
+{
+   BOOL fIdle;
+   ABCC_PORT_UseCritical();
+
+   ABCC_PORT_EnterCritical();
+   fIdle = ( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_IDLE );
+   if( !fIdle )
+   {
+      anb_fsi_sWriteFile.eResult = ANB_FSI_WRITE_FILE_MODULE_RESET;
+      anb_fsi_sWriteFile.eMsgResult = ABP_ERR_NO_ERROR;
+      anb_fsi_sWriteFile.bFsiError = 0;
+      anb_fsi_sWriteFile.iInstance = 0;
+      anb_fsi_sWriteFile.fModuleReset = TRUE;
+   }
+   ABCC_PORT_ExitCritical();
+
+   if( fIdle )
+   {
+      anb_fsi_WriteFileReset();
+   }
+
+   return;
+}
+
+/*------------------------------------------------------------------------------
+** Get the state for ANB_FSI_WriteFileRun(). After a restart of the driver the
+** write is finished as soon as the application does not own the buffer of the
+** read callback any more.
+**------------------------------------------------------------------------------
+** Arguments:
+**    -
+** Returns:
+**    State of the write.
+**------------------------------------------------------------------------------
+*/
+static anb_fsi_WriteFileStateType anb_fsi_WriteFileRunState( void )
+{
+   anb_fsi_WriteFileStateType eState;
+   ABCC_PORT_UseCritical();
+
+   ABCC_PORT_EnterCritical();
+   if( anb_fsi_sWriteFile.fModuleReset )
+   {
+#if ANB_FSI_WRITE_FILE_CBF_ENABLED
+      if( anb_fsi_sWriteFile.fSourcePending )
+      {
+         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_SOURCE_WAIT;
+      }
+      else
+#endif
+      {
+         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_DONE;
+      }
+   }
+   eState = anb_fsi_sWriteFile.eState;
+   ABCC_PORT_ExitCritical();
+
+   return( eState );
 }
 
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
@@ -1036,13 +1113,18 @@ static void anb_fsi_WriteFileSetComplete( void )
 static void anb_fsi_WriteFileSetState( anb_fsi_WriteFileStateType eNext )
 {
    anb_fsi_WriteFileStateType eAfterError;
+   BOOL                       fAbort;
    ABCC_PORT_UseCritical();
 
    /*
    ** An abort has no effect once all data has been written. The file is then
    ** complete and is kept.
    */
-   if( anb_fsi_sWriteFile.fAbortRequested && !anb_fsi_sWriteFile.fDataComplete )
+   ABCC_PORT_EnterCritical();
+   fAbort = anb_fsi_sWriteFile.fAbortRequested && !anb_fsi_sWriteFile.fDataComplete;
+   ABCC_PORT_ExitCritical();
+
+   if( fAbort )
    {
       anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_ABORTED, ABP_ERR_NO_ERROR, 0 );
    }
@@ -1493,7 +1575,7 @@ void ANB_FSI_Init( void )
 #if ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN
    anb_fsi_WriteFileRestoreFrag();
 #endif
-   anb_fsi_WriteFileReset();
+   anb_fsi_WriteFileRestart();
 #endif
 
    return;
@@ -2408,6 +2490,7 @@ ABCC_ErrorCodeType ANB_FSI_WriteFileAbort( void )
    ABCC_PORT_EnterCritical();
    if( ( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_IDLE ) ||
        ( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_DONE ) ||
+       anb_fsi_sWriteFile.fModuleReset ||
        anb_fsi_sWriteFile.fDataComplete )
    {
       eError = ABCC_EC_INCORRECT_STATE;
@@ -2434,7 +2517,7 @@ void ANB_FSI_WriteFileRun( void )
    ** close the file after the last block, in the same call.
    */
    ePrevState = ANB_FSI_WF_ST_IDLE;
-   eState = anb_fsi_WriteFileGetState();
+   eState = anb_fsi_WriteFileRunState();
 
    while( eState != ePrevState )
    {
@@ -2460,7 +2543,7 @@ void ANB_FSI_WriteFileRun( void )
             ** ANB_FSI_WriteFileBufferDone().
             */
             anb_fsi_WriteFileSetState( eState );
-            eState = anb_fsi_WriteFileGetState();
+            eState = anb_fsi_WriteFileRunState();
             break;
          }
 
@@ -2566,7 +2649,7 @@ void ANB_FSI_WriteFileRun( void )
             return;
       }
 
-      eState = anb_fsi_WriteFileGetState();
+      eState = anb_fsi_WriteFileRunState();
    }
 
    return;

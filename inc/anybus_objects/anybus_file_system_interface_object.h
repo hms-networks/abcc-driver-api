@@ -75,7 +75,8 @@ typedef enum
    ANB_FSI_WRITE_FILE_SOURCE_ERROR,  /* The read callback failed or overran. */
    ANB_FSI_WRITE_FILE_NO_RESOURCES,  /* A command could not be sent. */
    ANB_FSI_WRITE_FILE_FILE_EXISTS,   /* File exists, overwrite not allowed. */
-   ANB_FSI_WRITE_FILE_ABORTED        /* Stopped by Abort, file deleted. */
+   ANB_FSI_WRITE_FILE_ABORTED,       /* Stopped by Abort, file deleted. */
+   ANB_FSI_WRITE_FILE_MODULE_RESET   /* Module restarted, file may remain. */
 }
 ANB_FSI_WriteFileResultType;
 
@@ -108,6 +109,13 @@ ANB_FSI_WriteFileResultType;
 ** If the transfer did not complete successfully, the partially written file
 ** is deleted from the module (best effort). A file that existed before is not
 ** deleted unless it was replaced (ANB_FSI_WRITE_FILE_OVERWRITE).
+**
+** If the driver is restarted during the transfer (ABCC_API_Restart()), the
+** module and its FSI instance are gone, no clean up is possible. 'eResult' is
+** then ANB_FSI_WRITE_FILE_MODULE_RESET, and a partially written file may remain
+** in the module. With a read callback, the done callback is called after the
+** application has returned the buffer with ANB_FSI_WriteFileBufferDone(), as
+** the buffer is not released while the application owns it.
 **
 ** If ANB_FSI_WriteFileAbort() is called after all data has been written, the
 ** abort has no effect. The file is kept and 'eResult' is

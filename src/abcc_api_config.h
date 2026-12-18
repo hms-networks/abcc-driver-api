@@ -277,6 +277,27 @@
 #endif
 
 /*------------------------------------------------------------------------------
+** #define ANB_FSI_WRITE_FILE_SEND_RETRIES   ( 0 - 255 )
+**
+** Number of times ANB_FSI_WriteFile() tries to send a command again, if it
+** could not be sent because message buffers or other resources were missing.
+** The next try is made at the next call of ABCC_API_Run(). The counter is
+** restored after each command that was sent. If the command still cannot be
+** sent, the transfer ends with ANB_FSI_WRITE_FILE_NO_RESOURCES, and the clean
+** up (closing and deleting the file, deleting the FSI instance) is done in the
+** same way, with the same number of retries for each command.
+**
+** The first command is sent by ANB_FSI_WriteFile() itself, which returns the
+** error without retries.
+**
+** Default is 0, no retries.
+**------------------------------------------------------------------------------
+*/
+#ifndef ANB_FSI_WRITE_FILE_SEND_RETRIES
+   #define ANB_FSI_WRITE_FILE_SEND_RETRIES         ( 0 )
+#endif
+
+/*------------------------------------------------------------------------------
 ** Application data Object (0xFE)
 ** This object is required and always enabled.
 **------------------------------------------------------------------------------

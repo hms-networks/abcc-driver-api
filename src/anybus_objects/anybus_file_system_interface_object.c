@@ -45,7 +45,9 @@ typedef struct
 
       struct
       {
-         UINT8*   pbDest;
+         void*    pxDest;
+         UINT16   iDestOctetOffset;
+         BOOL     fPacked;
          UINT16*  piActualSize;
       }
       sFRead;
@@ -67,22 +69,57 @@ anb_fsi_TransactionEntryType;
 
 #if ANB_FSI_WRITE_FILE_ENABLED
 /*------------------------------------------------------------------------------
+** Element type and number of elements of the block buffer for the read
+** callback. The buffer is octet packed, so it holds two octets per element
+** (UINT16) on platforms with 16 bit chars, and one octet per element (UINT8)
+** otherwise.
+**------------------------------------------------------------------------------
+*/
+#if ANB_FSI_WRITE_FILE_CBF_ENABLED
+#ifdef ABCC_SYS_16_BIT_CHAR
+typedef UINT16 anb_fsi_BlockElementType;
+#if ( ABCC_CFG_MAX_MSG_SIZE & 1 )
+#error "ABCC_CFG_MAX_MSG_SIZE must be even on platforms with 16 bit chars"
+#endif
+#define ANB_FSI_WF_BLOCK_ELEMENTS  ( ABCC_CFG_MAX_MSG_SIZE / 2 )
+#else
+typedef UINT8 anb_fsi_BlockElementType;
+#define ANB_FSI_WF_BLOCK_ELEMENTS  ( ABCC_CFG_MAX_MSG_SIZE )
+#endif
+#endif
+
+/*------------------------------------------------------------------------------
 ** States of the complete file write, see ANB_FSI_WriteFile().
+**
+** In a '_SEND' state the next command is sent by ANB_FSI_WriteFileRun(). In a
+** '_WAIT' state a command has been sent, and the response decides which '_SEND'
+** state is next. The clean up after an error or abort uses the same states:
+** the file is closed and deleted, the FSI instance is deleted, and the result
+** is reported in ANB_FSI_WF_ST_DONE.
 **------------------------------------------------------------------------------
 */
 typedef enum
 {
    ANB_FSI_WF_ST_IDLE = 0,
    ANB_FSI_WF_ST_CREATE_WAIT,
+   ANB_FSI_WF_ST_PROBE_OPEN_SEND,
    ANB_FSI_WF_ST_PROBE_OPEN_WAIT,
+   ANB_FSI_WF_ST_PROBE_CLOSE_SEND,
    ANB_FSI_WF_ST_PROBE_CLOSE_WAIT,
+   ANB_FSI_WF_ST_OLD_DELETE_SEND,
    ANB_FSI_WF_ST_OLD_DELETE_WAIT,
+   ANB_FSI_WF_ST_OPEN_SEND,
    ANB_FSI_WF_ST_OPEN_WAIT,
+   ANB_FSI_WF_ST_WRITE_SEND,
    ANB_FSI_WF_ST_WRITE_WAIT,
-   ANB_FSI_WF_ST_READ_WAIT,
+   ANB_FSI_WF_ST_SOURCE_WAIT,
+   ANB_FSI_WF_ST_CLOSE_SEND,
    ANB_FSI_WF_ST_CLOSE_WAIT,
+   ANB_FSI_WF_ST_FILE_DELETE_SEND,
    ANB_FSI_WF_ST_FILE_DELETE_WAIT,
-   ANB_FSI_WF_ST_INST_DELETE_WAIT
+   ANB_FSI_WF_ST_INST_DELETE_SEND,
+   ANB_FSI_WF_ST_INST_DELETE_WAIT,
+   ANB_FSI_WF_ST_DONE
 }
 anb_fsi_WriteFileStateType;
 
@@ -95,14 +132,9 @@ typedef struct
    anb_fsi_WriteFileStateType   eState;
    UINT16                       iInstance;       /* 0 = no instance created */
    UINT16                       iFlags;          /* ANB_FSI_WRITE_FILE_... */
-   BOOL                         fProbeDone;      /* Existence check started */
-   BOOL                         fProbeOpen;      /* File open for the check */
-   BOOL                         fFileExists;     /* The check found the file */
-   BOOL                         fOpenDone;       /* Open for writing started */
-   BOOL                         fFileOpen;
-   BOOL                         fFileCreated;    /* TRUE once the open succeeded */
+   UINT8                        bRetriesLeft;    /* For the command to send */
    BOOL                         fAbortRequested;
-   BOOL                         fSourceDone;     /* All data has been handed out */
+   BOOL                         fDataComplete;   /* All data accepted */
    char*                        pacName;
    void*                        pxContext;       /* For the callbacks */
    ANB_FSI_WriteFileDoneCbfType pnDone;
@@ -121,18 +153,20 @@ typedef struct
 
    /*
    ** Data source. A memory buffer is copied directly into the command message,
-   ** no additional buffer is needed. The read callback delivers native format
-   ** data (one octet per UINT8 element) into abBlock, as the data of a partial
-   ** write has to be kept for the next command.
+   ** no additional buffer is needed. The read callback delivers octet packed
+   ** data (two octets per element on platforms with 16 bit chars) into abBlock,
+   ** as the data of a partial write has to be kept for the next command.
    */
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
-   ANB_FSI_WriteFileReadCbfType pnRead;
-   BOOL                         fReadPending;    /* The application owns abBlock */
-   UINT16                       iReadMax;        /* Size offered to the callback */
+   ANB_FSI_WriteFileReadCbfType pnReadSource;
+   BOOL                         fSourcePending;  /* Application owns abBlock */
+   BOOL                         fSourceFailed;   /* Reported by BufferDone */
+   BOOL                         fSourceDone;     /* All data handed out */
+   UINT16                       iMaxBlockSize;   /* Offered to the source */
    UINT16                       iBlockSize;      /* Octets pending in abBlock */
    UINT16                       iBlockOffset;
-   UINT8                        abBlock[ ABCC_CFG_MAX_MSG_SIZE ];
-   UINT8                        abCookie[ 2 ];   /* Directly behind abBlock */
+   anb_fsi_BlockElementType     abBlock[ ANB_FSI_WF_BLOCK_ELEMENTS ];
+   anb_fsi_BlockElementType     abCookie[ 2 ];   /* Directly behind abBlock */
 #else
    const UINT8*                 pbData;          /* Next octet to send, together */
    UINT16                       iDataOctet;      /* with an octet offset (0 or 1) */
@@ -391,7 +425,14 @@ static void anb_fsi_MsgResponseHandler( ABP_MsgType* psMsg )
          if( eMsgResult == ABP_ERR_NO_ERROR )
          {
             iDataSize = ABCC_GetMsgDataSize( psMsg );
-            ABCC_GetMsgString( psMsg, (char*)psEntry->uArgs.sFRead.pbDest, iDataSize, 0 );
+            if( psEntry->uArgs.sFRead.fPacked )
+            {
+               ABCC_PORT_CopyOctets( psEntry->uArgs.sFRead.pxDest, psEntry->uArgs.sFRead.iDestOctetOffset, ABCC_GetMsgDataPtr( psMsg ), 0, iDataSize );
+            }
+            else
+            {
+               ABCC_GetMsgString( psMsg, (char*)psEntry->uArgs.sFRead.pxDest, iDataSize, 0 );
+            }
          }
          else
          {
@@ -466,77 +507,6 @@ static void anb_fsi_MsgResponseHandler( ABP_MsgType* psMsg )
    return;
 }
 
-/*------------------------------------------------------------------------------
-** Send a FileWrite command. Common part of ANB_FSI_FileWrite() and the complete
-** file write.
-**------------------------------------------------------------------------------
-** Arguments:
-**    iInstance       - FSI instance number to use.
-**    pxSrc           - Source of the data.
-**    iSrcOctetOffset - Octet offset in the source, only used if 'fPacked'.
-**    fPacked         - TRUE if the source is octet packed (two octets per
-**                      UINT16 on platforms with 16 bit chars), FALSE if it is
-**                      in native format (one octet per UINT8).
-**    iReqSize        - Number of octets to write.
-**    piActSize       - See ANB_FSI_FileWrite().
-**    pnCallback      - Completion callback.
-** Returns:
-**    See ANB_FSI_FileWrite().
-**------------------------------------------------------------------------------
-*/
-static ABCC_ErrorCodeType anb_fsi_FileWriteSend( UINT16 iInstance, const void* pxSrc, UINT16 iSrcOctetOffset, BOOL fPacked, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
-{
-   ABP_MsgType* psMsg;
-   anb_fsi_TransactionEntryType* psEntry;
-
-   if( ( iInstance == 0 ) ||
-      ( pxSrc == NULL ) ||
-      ( iReqSize == 0 ) ||
-      ( iReqSize > ABCC_CFG_MAX_MSG_SIZE ) ||
-      ( piActSize == NULL ) ||
-      ( pnCallback == NULL ) )
-   {
-      return( ABCC_EC_PARAMETER_NOT_VALID );
-   }
-
-   psEntry = anb_fsi_AllocTransactionEntry();
-   if( !psEntry )
-   {
-      return( ABCC_EC_NO_RESOURCES );
-   }
-
-   psMsg = ABCC_GetCmdMsgBuffer();
-   if( psMsg == NULL )
-   {
-      anb_fsi_FreeTransactionEntry( psEntry );
-      return( ABCC_EC_OUT_OF_MSG_BUFFERS );
-   }
-
-   ABCC_SetMsgHeader( psMsg, ABP_OBJ_NUM_FSI, iInstance, 0, ABP_FSI_CMD_FILE_WRITE, iReqSize, ABCC_GetNewSourceId() );
-   ABCC_SetMsgCmdExt( psMsg, 0 );
-   if( fPacked )
-   {
-      ABCC_PORT_CopyOctets( ABCC_GetMsgDataPtr( psMsg ), 0, pxSrc, iSrcOctetOffset, iReqSize );
-   }
-   else
-   {
-      ABCC_SetMsgString( psMsg, (const char*) pxSrc, iReqSize, 0 );
-   }
-
-   psEntry->bSrcId = ABCC_GetMsgSourceId( psMsg );
-   psEntry->pnCallback = pnCallback;
-   psEntry->uArgs.sFWrite.piActualSize = piActSize;
-
-   if( ABCC_SendCmdMsg( psMsg, anb_fsi_MsgResponseHandler ) != ABCC_EC_NO_ERROR )
-   {
-      ABCC_ReturnMsgBuffer( &psMsg );
-      anb_fsi_FreeTransactionEntry( psEntry );
-      return( ABCC_EC_NO_RESOURCES );
-   }
-
-   return( ABCC_EC_NO_ERROR );
-}
-
 #if ANB_FSI_WRITE_FILE_ENABLED
 static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eMsgResult, UINT8 bFsiError );
 
@@ -548,7 +518,7 @@ static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eM
 **    iFlags  - ANB_FSI_WRITE_FILE_... flags.
 **    pnDone  - Done callback.
 ** Returns:
-**    ABCC_EC_NO_ERROR if the parameters and the state allow to start a write.
+**    ABCC_EC_NO_ERROR if the parameters allow to start a write.
 **------------------------------------------------------------------------------
 */
 static ABCC_ErrorCodeType anb_fsi_WriteFileCheckStart( const char* pacName, UINT16 iFlags, ANB_FSI_WriteFileDoneCbfType pnDone )
@@ -559,14 +529,9 @@ static ABCC_ErrorCodeType anb_fsi_WriteFileCheckStart( const char* pacName, UINT
    }
 
    if( ( anb_fsi_ValidateFilePathName( pacName ) == 0 ) ||
-      ( ( iFlags & (UINT16) ~ANB_FSI_WF_FLAGS_MASK ) != 0 ) )
+       ( ( iFlags & (UINT16)~ANB_FSI_WF_FLAGS_MASK ) != 0 ) )
    {
       return( ABCC_EC_PARAMETER_NOT_VALID );
-   }
-
-   if( anb_fsi_sWriteFile.eState != ANB_FSI_WF_ST_IDLE )
-   {
-      return( ABCC_EC_NO_RESOURCES );
    }
 
    return( ABCC_EC_NO_ERROR );
@@ -641,21 +606,22 @@ static void anb_fsi_WriteFileRestoreFrag( void )
 */
 static void anb_fsi_WriteFileReset( void )
 {
-   anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_IDLE;
+   ABCC_PORT_UseCritical();
+
+   /*
+   ** The state is set last. It releases the data for a new write, which can
+   ** be started from any context.
+   */
+   ABCC_PORT_EnterCritical();
    anb_fsi_sWriteFile.iInstance = 0;
 #if ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN
    anb_fsi_sWriteFile.fFragSizeChanged = FALSE;
    anb_fsi_sWriteFile.iSavedFragSize = 0;
 #endif
    anb_fsi_sWriteFile.iFlags = 0;
-   anb_fsi_sWriteFile.fProbeDone = FALSE;
-   anb_fsi_sWriteFile.fProbeOpen = FALSE;
-   anb_fsi_sWriteFile.fFileExists = FALSE;
-   anb_fsi_sWriteFile.fOpenDone = FALSE;
-   anb_fsi_sWriteFile.fFileOpen = FALSE;
-   anb_fsi_sWriteFile.fFileCreated = FALSE;
+   anb_fsi_sWriteFile.bRetriesLeft = ANB_FSI_WRITE_FILE_SEND_RETRIES;
    anb_fsi_sWriteFile.fAbortRequested = FALSE;
-   anb_fsi_sWriteFile.fSourceDone = FALSE;
+   anb_fsi_sWriteFile.fDataComplete = FALSE;
    anb_fsi_sWriteFile.pacName = NULL;
    anb_fsi_sWriteFile.pxContext = NULL;
    anb_fsi_sWriteFile.pnDone = NULL;
@@ -667,9 +633,11 @@ static void anb_fsi_WriteFileReset( void )
    anb_fsi_sWriteFile.iActualSize = 0;
    anb_fsi_sWriteFile.iBlockSize = 0;
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
-   anb_fsi_sWriteFile.pnRead = NULL;
-   anb_fsi_sWriteFile.fReadPending = FALSE;
-   anb_fsi_sWriteFile.iReadMax = 0;
+   anb_fsi_sWriteFile.pnReadSource = NULL;
+   anb_fsi_sWriteFile.fSourcePending = FALSE;
+   anb_fsi_sWriteFile.fSourceFailed = FALSE;
+   anb_fsi_sWriteFile.fSourceDone = FALSE;
+   anb_fsi_sWriteFile.iMaxBlockSize = 0;
    anb_fsi_sWriteFile.iBlockOffset = 0;
    anb_fsi_sWriteFile.abCookie[ 0 ] = ANB_FSI_WF_COOKIE_0;
    anb_fsi_sWriteFile.abCookie[ 1 ] = ANB_FSI_WF_COOKIE_1;
@@ -678,6 +646,8 @@ static void anb_fsi_WriteFileReset( void )
    anb_fsi_sWriteFile.iDataOctet = 0;
    anb_fsi_sWriteFile.lRemaining = 0;
 #endif
+   anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_IDLE;
+   ABCC_PORT_ExitCritical();
 
    return;
 }
@@ -794,7 +764,7 @@ static ANB_FSI_WriteFileReadResultType anb_fsi_WriteFileFillBlock( UINT16 iMaxSi
    iSize = 0;
    anb_fsi_sWriteFile.iBlockOffset = 0;
 
-   eReadResult = anb_fsi_sWriteFile.pnRead( anb_fsi_sWriteFile.pxContext, anb_fsi_sWriteFile.abBlock, iMaxSize, &iSize );
+   eReadResult = anb_fsi_sWriteFile.pnReadSource( anb_fsi_sWriteFile.pxContext, anb_fsi_sWriteFile.abBlock, iMaxSize, &iSize );
 
    if( ( eReadResult != ANB_FSI_WRITE_FILE_READ_PENDING ) && !anb_fsi_WriteFileCookieOk() )
    {
@@ -822,7 +792,7 @@ static ANB_FSI_WriteFileReadResultType anb_fsi_WriteFileFillBlock( UINT16 iMaxSi
       }
 
       case ANB_FSI_WRITE_FILE_READ_PENDING:
-         anb_fsi_sWriteFile.iReadMax = iMaxSize;
+         anb_fsi_sWriteFile.iMaxBlockSize = iMaxSize;
          break;
 
       case ANB_FSI_WRITE_FILE_READ_ERROR:
@@ -864,58 +834,287 @@ static void anb_fsi_WriteFileAdvance( UINT16 iOctets )
 #endif /* ANB_FSI_WRITE_FILE_CBF_ENABLED */
 
 /*------------------------------------------------------------------------------
-** Get the next block of data and send it with a FileWrite command.
-**
-** Data left over from a partial write is sent first. A memory buffer is copied
-** directly into the message, only what the module has accepted is consumed
-** (see anb_fsi_WriteFileAdvance()). Returns
-** ABCC_EC_NO_ERROR without sending anything if all data has been handed out.
+** Read the state. The state is also written by the functions that can be called
+** from any context, so it is read in a critical section.
 **------------------------------------------------------------------------------
 ** Arguments:
 **    -
 ** Returns:
-**    ABCC_EC_NO_ERROR if a command was sent or no more data is available
-**    (see 'fSourceDone'), or if the application has taken over the buffer of
-**    the read callback (see 'fReadPending'). Otherwise the error from
-**    ANB_FSI_FileWrite(), or ABCC_EC_INTERNAL_ERROR if the read callback failed
-**    (the result is then already stored).
+**    Current state.
 **------------------------------------------------------------------------------
 */
-static ABCC_ErrorCodeType anb_fsi_WriteFileSendBlock( void )
+static anb_fsi_WriteFileStateType anb_fsi_WriteFileGetState( void )
 {
+   anb_fsi_WriteFileStateType eState;
+   ABCC_PORT_UseCritical();
+
+   ABCC_PORT_EnterCritical();
+   eState = anb_fsi_sWriteFile.eState;
+   ABCC_PORT_ExitCritical();
+
+   return( eState );
+}
+
+/*------------------------------------------------------------------------------
+** Tell if a state sends a command that is not needed for the clean up. These
+** states are skipped after an error or abort.
+**------------------------------------------------------------------------------
+** Arguments:
+**    eState - State to check.
+** Returns:
+**    TRUE if the state is skipped after an error or abort.
+**------------------------------------------------------------------------------
+*/
+static BOOL anb_fsi_WriteFileIsWorkState( anb_fsi_WriteFileStateType eState )
+{
+   switch( eState )
+   {
+      case ANB_FSI_WF_ST_PROBE_OPEN_SEND:
+      case ANB_FSI_WF_ST_OLD_DELETE_SEND:
+      case ANB_FSI_WF_ST_OPEN_SEND:
+      case ANB_FSI_WF_ST_WRITE_SEND:
+         return( TRUE );
+
+      default:
+         return( FALSE );
+   }
+}
+
+/*------------------------------------------------------------------------------
+** Get the state that follows a step that failed, or that is skipped because of
+** an error or abort. This is the first clean up step that is still needed.
+** A file that is open for the check is always closed, so there is no entry for
+** the answer to the open of the check.
+**------------------------------------------------------------------------------
+** Arguments:
+**    eState - Step (the '_SEND' or the '_WAIT' state) that failed.
+** Returns:
+**    Next state.
+**------------------------------------------------------------------------------
+*/
+static anb_fsi_WriteFileStateType anb_fsi_WriteFileAfterError( anb_fsi_WriteFileStateType eState )
+{
+   switch( eState )
+   {
+      case ANB_FSI_WF_ST_CREATE_WAIT:
+      {
+         if( anb_fsi_sWriteFile.iInstance != 0 )
+         {
+            return( ANB_FSI_WF_ST_INST_DELETE_SEND );
+         }
+         return( ANB_FSI_WF_ST_DONE );
+      }
+
+      case ANB_FSI_WF_ST_WRITE_SEND:
+      case ANB_FSI_WF_ST_WRITE_WAIT:
+      case ANB_FSI_WF_ST_SOURCE_WAIT:
+      {
+         /*
+         ** The file is open and has to be closed first.
+         */
+         return( ANB_FSI_WF_ST_CLOSE_SEND );
+      }
+
+      case ANB_FSI_WF_ST_CLOSE_SEND:
+      case ANB_FSI_WF_ST_CLOSE_WAIT:
+      {
+         /*
+         ** Do not leave an incomplete file in the module, for example a
+         ** firmware file that would be taken for a valid one.
+         */
+         return( ANB_FSI_WF_ST_FILE_DELETE_SEND );
+      }
+
+      case ANB_FSI_WF_ST_INST_DELETE_SEND:
+      case ANB_FSI_WF_ST_INST_DELETE_WAIT:
+         return( ANB_FSI_WF_ST_DONE );
+
+      default:
+         return( ANB_FSI_WF_ST_INST_DELETE_SEND );
+   }
+}
+
+/*------------------------------------------------------------------------------
+** Remember that all data has been written. A later abort does not change the
+** result, and does not delete the file. An abort that was already accepted
+** wins, the transfer is then not complete.
+**------------------------------------------------------------------------------
+** Arguments:
+**    -
+** Returns:
+**    -
+**------------------------------------------------------------------------------
+*/
+static void anb_fsi_WriteFileSetComplete( void )
+{
+   ABCC_PORT_UseCritical();
+
+   ABCC_PORT_EnterCritical();
+   if( !anb_fsi_sWriteFile.fAbortRequested )
+   {
+      anb_fsi_sWriteFile.fDataComplete = TRUE;
+   }
+   ABCC_PORT_ExitCritical();
+
+   return;
+}
+
+/*------------------------------------------------------------------------------
+** Set the next state. An abort is turned into the result first, unless all
+** data has been written. After an error or abort the steps that are not needed
+** for the clean up are skipped.
+**------------------------------------------------------------------------------
+** Arguments:
+**    eNext - Next state if there was no error.
+** Returns:
+**    -
+**------------------------------------------------------------------------------
+*/
+static void anb_fsi_WriteFileSetState( anb_fsi_WriteFileStateType eNext )
+{
+   ABCC_PORT_UseCritical();
+
+   /*
+   ** An abort has no effect once all data has been written. The file is then
+   ** complete and is kept.
+   */
+   if( anb_fsi_sWriteFile.fAbortRequested && !anb_fsi_sWriteFile.fDataComplete )
+   {
+      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_ABORTED, ABP_ERR_NO_ERROR, 0 );
+   }
+
+   if( ( anb_fsi_sWriteFile.eResult != ANB_FSI_WRITE_FILE_OK ) &&
+       anb_fsi_WriteFileIsWorkState( eNext ) )
+   {
+      eNext = anb_fsi_WriteFileAfterError( eNext );
+   }
+
+   ABCC_PORT_EnterCritical();
+   anb_fsi_sWriteFile.eState = eNext;
+   ABCC_PORT_ExitCritical();
+
+   return;
+}
+
+/*------------------------------------------------------------------------------
+** Evaluate the result of an attempt to send a command. The state has already
+** been set to the state that waits for the response, as the response may be
+** handled before the sending function returns.
+**
+** If there was a lack of message buffers or other resources, the command is
+** tried again at the next call of ANB_FSI_WriteFileRun(), as long as retries
+** are left (ANB_FSI_WRITE_FILE_SEND_RETRIES). Otherwise the transfer is ended
+** with the result ANB_FSI_WRITE_FILE_NO_RESOURCES and the clean up is started.
+**------------------------------------------------------------------------------
+** Arguments:
+**    eError     - Result of the function that sends the command.
+**    eSendState - State that sends the command.
+** Returns:
+**    -
+**------------------------------------------------------------------------------
+*/
+static void anb_fsi_WriteFileSendResult( ABCC_ErrorCodeType eError, anb_fsi_WriteFileStateType eSendState )
+{
+   if( eError == ABCC_EC_NO_ERROR )
+   {
+      anb_fsi_sWriteFile.bRetriesLeft = ANB_FSI_WRITE_FILE_SEND_RETRIES;
+      return;
+   }
+
+   if( ( ( eError == ABCC_EC_OUT_OF_MSG_BUFFERS ) || ( eError == ABCC_EC_NO_RESOURCES ) ) &&
+       ( anb_fsi_sWriteFile.bRetriesLeft > 0 ) )
+   {
+      anb_fsi_sWriteFile.bRetriesLeft--;
+      anb_fsi_WriteFileSetState( eSendState );
+      return;
+   }
+
+   anb_fsi_sWriteFile.bRetriesLeft = ANB_FSI_WRITE_FILE_SEND_RETRIES;
+   anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
+   anb_fsi_WriteFileSetState( anb_fsi_WriteFileAfterError( eSendState ) );
+
+   return;
+}
+
+/*------------------------------------------------------------------------------
+** Step 'write': get the next block of data and send it with a FileWrite
+** command.
+**
+** Data left over from a partial write is sent first. A memory buffer is copied
+** directly into the message, only what the module has accepted is consumed
+** (see anb_fsi_WriteFileAdvance()). If all data has been handed out, the file
+** is closed.
+**------------------------------------------------------------------------------
+** Arguments:
+**    -
+** Returns:
+**    -
+**------------------------------------------------------------------------------
+*/
+static void anb_fsi_WriteFileStepWrite( void )
+{
+   ABCC_ErrorCodeType eError;
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
-   if( anb_fsi_sWriteFile.iBlockSize == 0 )
+   ABCC_PORT_UseCritical();
+
+   if( anb_fsi_sWriteFile.fSourceFailed )
+   {
+      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
+      anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_CLOSE_SEND );
+      return;
+   }
+
+   if( ( anb_fsi_sWriteFile.iBlockSize == 0 ) && !anb_fsi_sWriteFile.fSourceDone )
    {
       switch( anb_fsi_WriteFileFillBlock( ABCC_GetMaxMessageSize() ) )
       {
          case ANB_FSI_WRITE_FILE_READ_DONE:
+         {
+            if( anb_fsi_sWriteFile.iBlockSize == 0 )
+            {
+               anb_fsi_sWriteFile.fSourceDone = TRUE;
+               anb_fsi_WriteFileSetComplete();
+            }
             break;
+         }
 
          case ANB_FSI_WRITE_FILE_READ_PENDING:
-            anb_fsi_sWriteFile.fReadPending = TRUE;
-            return( ABCC_EC_NO_ERROR );
+         {
+            /*
+            ** The application owns the buffer until it calls
+            ** ANB_FSI_WriteFileBufferDone().
+            */
+            ABCC_PORT_EnterCritical();
+            anb_fsi_sWriteFile.fSourcePending = TRUE;
+            anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_SOURCE_WAIT;
+            ABCC_PORT_ExitCritical();
+            return;
+         }
 
          case ANB_FSI_WRITE_FILE_READ_ERROR:
          default:
             anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
-            return( ABCC_EC_INTERNAL_ERROR );
-      }
-
-      if( anb_fsi_sWriteFile.iBlockSize == 0 )
-      {
-         anb_fsi_sWriteFile.fSourceDone = TRUE;
-         return( ABCC_EC_NO_ERROR );
+            anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_CLOSE_SEND );
+            return;
       }
    }
 
-   return( ANB_FSI_FileWrite( anb_fsi_sWriteFile.iInstance, &anb_fsi_sWriteFile.abBlock[ anb_fsi_sWriteFile.iBlockOffset ], anb_fsi_sWriteFile.iBlockSize, &anb_fsi_sWriteFile.iActualSize, anb_fsi_WriteFileResponse ) );
+   if( anb_fsi_sWriteFile.fSourceDone )
+   {
+      anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_CLOSE_SEND );
+      return;
+   }
+
+   anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_WRITE_WAIT );
+   eError = ANB_FSI_FileWriteExt( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.abBlock, anb_fsi_sWriteFile.iBlockOffset, TRUE, anb_fsi_sWriteFile.iBlockSize, &anb_fsi_sWriteFile.iActualSize, anb_fsi_WriteFileResponse );
 #else
    UINT16 iMaxSize;
 
    if( anb_fsi_sWriteFile.lRemaining == 0 )
    {
-      anb_fsi_sWriteFile.fSourceDone = TRUE;
-      return( ABCC_EC_NO_ERROR );
+      anb_fsi_WriteFileSetComplete();
+      anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_CLOSE_SEND );
+      return;
    }
 
    iMaxSize = ABCC_GetMaxMessageSize();
@@ -928,176 +1127,19 @@ static ABCC_ErrorCodeType anb_fsi_WriteFileSendBlock( void )
       anb_fsi_sWriteFile.iBlockSize = iMaxSize;
    }
 
-   return( anb_fsi_FileWriteSend( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pbData, anb_fsi_sWriteFile.iDataOctet, TRUE, anb_fsi_sWriteFile.iBlockSize, &anb_fsi_sWriteFile.iActualSize, anb_fsi_WriteFileResponse ) );
+   anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_WRITE_WAIT );
+   eError = ANB_FSI_FileWriteExt( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pbData, anb_fsi_sWriteFile.iDataOctet, TRUE, anb_fsi_sWriteFile.iBlockSize, &anb_fsi_sWriteFile.iActualSize, anb_fsi_WriteFileResponse );
 #endif
-}
 
-/*------------------------------------------------------------------------------
-** Decide and send the next command of the complete file write.
-**
-** Normal sequence: check if the file exists (open for reading and close), if
-** it exists and overwriting is allowed delete it, open the file for writing,
-** write the data block by block and close the file.
-**
-** After an error or abort the sequence is cut short: a file opened for the
-** check or for writing is closed, a partially written file is deleted and the
-** FSI instance is deleted. A file that already existed is never deleted in
-** this case. Commands that fail during the clean up are skipped, the first
-** error is the reported result.
-**------------------------------------------------------------------------------
-** Arguments:
-**    -
-** Returns:
-**    -
-**------------------------------------------------------------------------------
-*/
-static void anb_fsi_WriteFileContinue( void )
-{
-   ABCC_ErrorCodeType eError;
-
-   if( anb_fsi_sWriteFile.fAbortRequested )
-   {
-      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_ABORTED, ABP_ERR_NO_ERROR, 0 );
-   }
-
-   /*
-   ** Check if the file exists, by trying to open it for reading.
-   */
-   if( ( anb_fsi_sWriteFile.eResult == ANB_FSI_WRITE_FILE_OK ) &&
-       ( anb_fsi_sWriteFile.iInstance != 0 ) &&
-       !anb_fsi_sWriteFile.fProbeDone )
-   {
-      anb_fsi_sWriteFile.fProbeDone = TRUE;
-      eError = ANB_FSI_FileOpen( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pacName, ABP_FSI_FILE_OPEN_READ_MODE, anb_fsi_WriteFileResponse );
-      if( eError == ABCC_EC_NO_ERROR )
-      {
-         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_PROBE_OPEN_WAIT;
-         return;
-      }
-      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
-   }
-
-   if( anb_fsi_sWriteFile.fProbeOpen )
-   {
-      anb_fsi_sWriteFile.fProbeOpen = FALSE;
-      eError = ANB_FSI_FileClose( anb_fsi_sWriteFile.iInstance, &anb_fsi_sWriteFile.lFileSize, anb_fsi_WriteFileResponse );
-      if( eError == ABCC_EC_NO_ERROR )
-      {
-         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_PROBE_CLOSE_WAIT;
-         return;
-      }
-      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
-   }
-
-   if( ( anb_fsi_sWriteFile.eResult == ANB_FSI_WRITE_FILE_OK ) &&
-       anb_fsi_sWriteFile.fFileExists )
-   {
-      if( ( anb_fsi_sWriteFile.iFlags & ANB_FSI_WRITE_FILE_OVERWRITE ) == 0 )
-      {
-         anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_FILE_EXISTS, ABP_ERR_NO_ERROR, 0 );
-      }
-      else
-      {
-         anb_fsi_sWriteFile.fFileExists = FALSE;
-         eError = ANB_FSI_FileDelete( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pacName, anb_fsi_WriteFileResponse );
-         if( eError == ABCC_EC_NO_ERROR )
-         {
-            anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_OLD_DELETE_WAIT;
-            return;
-         }
-         anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
-      }
-   }
-
-   if( ( anb_fsi_sWriteFile.eResult == ANB_FSI_WRITE_FILE_OK ) &&
-       !anb_fsi_sWriteFile.fOpenDone )
-   {
-      anb_fsi_sWriteFile.fOpenDone = TRUE;
-      eError = ANB_FSI_FileOpen( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pacName, ABP_FSI_FILE_OPEN_WRITE_MODE, anb_fsi_WriteFileResponse );
-      if( eError == ABCC_EC_NO_ERROR )
-      {
-         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_OPEN_WAIT;
-         return;
-      }
-      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
-   }
-
-   if( anb_fsi_sWriteFile.fFileOpen &&
-       ( anb_fsi_sWriteFile.eResult == ANB_FSI_WRITE_FILE_OK ) &&
-       !anb_fsi_sWriteFile.fSourceDone )
-   {
-      eError = anb_fsi_WriteFileSendBlock();
-#if ANB_FSI_WRITE_FILE_CBF_ENABLED
-      if( ( eError == ABCC_EC_NO_ERROR ) && anb_fsi_sWriteFile.fReadPending )
-      {
-         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_READ_WAIT;
-         return;
-      }
-#endif
-      if( ( eError == ABCC_EC_NO_ERROR ) && !anb_fsi_sWriteFile.fSourceDone )
-      {
-         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_WRITE_WAIT;
-         return;
-      }
-
-      if( eError != ABCC_EC_NO_ERROR )
-      {
-         anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
-      }
-   }
-
-   if( anb_fsi_sWriteFile.fFileOpen )
-   {
-      anb_fsi_sWriteFile.fFileOpen = FALSE;
-      eError = ANB_FSI_FileClose( anb_fsi_sWriteFile.iInstance, &anb_fsi_sWriteFile.lFileSize, anb_fsi_WriteFileResponse );
-      if( eError == ABCC_EC_NO_ERROR )
-      {
-         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_CLOSE_WAIT;
-         return;
-      }
-      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
-   }
-
-   if( anb_fsi_sWriteFile.fFileCreated )
-   {
-      anb_fsi_sWriteFile.fFileCreated = FALSE;
-      if( anb_fsi_sWriteFile.eResult != ANB_FSI_WRITE_FILE_OK )
-      {
-         /*
-         ** Do not leave an incomplete file in the module, for example a
-         ** firmware file that would be taken for a valid one.
-         */
-         eError = ANB_FSI_FileDelete( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pacName, anb_fsi_WriteFileResponse );
-         if( eError == ABCC_EC_NO_ERROR )
-         {
-            anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_FILE_DELETE_WAIT;
-            return;
-         }
-      }
-   }
-
-   if( anb_fsi_sWriteFile.iInstance != 0 )
-   {
-      UINT16 iInstance;
-
-      iInstance = anb_fsi_sWriteFile.iInstance;
-      anb_fsi_sWriteFile.iInstance = 0;
-      eError = ANB_FSI_Delete( iInstance, anb_fsi_WriteFileResponse );
-      if( eError == ABCC_EC_NO_ERROR )
-      {
-         anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_INST_DELETE_WAIT;
-         return;
-      }
-      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
-   }
-
-   anb_fsi_WriteFileFinish();
+   anb_fsi_WriteFileSendResult( eError, ANB_FSI_WF_ST_WRITE_SEND );
 
    return;
 }
 
 /*------------------------------------------------------------------------------
-** Completion callback for all FSI commands of the complete file write.
+** Completion callback for all FSI commands of the complete file write. It
+** evaluates the response and sets the state that sends the next command. No
+** command is sent here, this is done by ANB_FSI_WriteFileRun().
 **------------------------------------------------------------------------------
 ** Arguments:
 **    iInstance  - FSI instance that the command targeted.
@@ -1110,21 +1152,25 @@ static void anb_fsi_WriteFileContinue( void )
 */
 static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eMsgResult, UINT8 bFsiError )
 {
-   BOOL fFailed;
+   anb_fsi_WriteFileStateType eNext;
+   BOOL                       fFailed;
 
    fFailed = ( eMsgResult != ABP_ERR_NO_ERROR );
+   eNext = anb_fsi_WriteFileGetState();
 
-   switch( anb_fsi_sWriteFile.eState )
+   switch( eNext )
    {
       case ANB_FSI_WF_ST_CREATE_WAIT:
       {
          if( fFailed )
          {
             anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_MODULE_ERROR, eMsgResult, bFsiError );
+            eNext = anb_fsi_WriteFileAfterError( eNext );
          }
          else
          {
             anb_fsi_sWriteFile.iInstance = iInstance;
+            eNext = ANB_FSI_WF_ST_PROBE_OPEN_SEND;
          }
          break;
       }
@@ -1135,17 +1181,58 @@ static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eM
          ** If the file could not be opened for reading, the module does not
          ** tell if the reason is a missing file or something else. A failing
          ** open is therefore taken as "file does not exist". A real problem
-         ** shows up when the file is opened for writing.
+         ** shows up when the file is opened for writing. A file that is open
+         ** is closed before anything else happens.
          */
          if( !fFailed )
          {
-            anb_fsi_sWriteFile.fProbeOpen = TRUE;
-            anb_fsi_sWriteFile.fFileExists = TRUE;
+            eNext = ANB_FSI_WF_ST_PROBE_CLOSE_SEND;
          }
-         else if( ( eMsgResult != ABP_ERR_OBJ_SPECIFIC ) ||
-                  ( bFsiError != ABP_FSI_ERR_FILE_OPEN_FAILED ) )
+         else if( ( eMsgResult == ABP_ERR_OBJ_SPECIFIC ) &&
+                  ( bFsiError == ABP_FSI_ERR_FILE_OPEN_FAILED ) )
+         {
+            eNext = ANB_FSI_WF_ST_OPEN_SEND;
+         }
+         else
          {
             anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_MODULE_ERROR, eMsgResult, bFsiError );
+            eNext = anb_fsi_WriteFileAfterError( eNext );
+         }
+         break;
+      }
+
+      case ANB_FSI_WF_ST_PROBE_CLOSE_WAIT:
+      {
+         /*
+         ** This state is only reached if the file exists.
+         */
+         if( fFailed )
+         {
+            anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_MODULE_ERROR, eMsgResult, bFsiError );
+            eNext = anb_fsi_WriteFileAfterError( eNext );
+         }
+         else if( ( anb_fsi_sWriteFile.iFlags & ANB_FSI_WRITE_FILE_OVERWRITE ) != 0 )
+         {
+            eNext = ANB_FSI_WF_ST_OLD_DELETE_SEND;
+         }
+         else
+         {
+            anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_FILE_EXISTS, ABP_ERR_NO_ERROR, 0 );
+            eNext = anb_fsi_WriteFileAfterError( eNext );
+         }
+         break;
+      }
+
+      case ANB_FSI_WF_ST_OLD_DELETE_WAIT:
+      {
+         if( fFailed )
+         {
+            anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_MODULE_ERROR, eMsgResult, bFsiError );
+            eNext = anb_fsi_WriteFileAfterError( eNext );
+         }
+         else
+         {
+            eNext = ANB_FSI_WF_ST_OPEN_SEND;
          }
          break;
       }
@@ -1155,11 +1242,11 @@ static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eM
          if( fFailed )
          {
             anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_MODULE_ERROR, eMsgResult, bFsiError );
+            eNext = anb_fsi_WriteFileAfterError( eNext );
          }
          else
          {
-            anb_fsi_sWriteFile.fFileOpen = TRUE;
-            anb_fsi_sWriteFile.fFileCreated = TRUE;
+            eNext = ANB_FSI_WF_ST_WRITE_SEND;
          }
          break;
       }
@@ -1169,6 +1256,7 @@ static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eM
          if( fFailed )
          {
             anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_MODULE_ERROR, eMsgResult, bFsiError );
+            eNext = anb_fsi_WriteFileAfterError( eNext );
          }
          else if( ( anb_fsi_sWriteFile.iActualSize == 0 ) ||
                   ( anb_fsi_sWriteFile.iActualSize > anb_fsi_sWriteFile.iBlockSize ) )
@@ -1178,6 +1266,7 @@ static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eM
             ** reports more than was sent.
             */
             anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_MODULE_ERROR, ABP_ERR_NO_ERROR, 0 );
+            eNext = anb_fsi_WriteFileAfterError( eNext );
          }
          else
          {
@@ -1189,19 +1278,33 @@ static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eM
 #else
             anb_fsi_WriteFileAdvance( anb_fsi_sWriteFile.iActualSize );
             anb_fsi_sWriteFile.iBlockSize = 0;
+            if( anb_fsi_sWriteFile.lRemaining == 0 )
+            {
+               anb_fsi_WriteFileSetComplete();
+            }
 #endif
+            eNext = ANB_FSI_WF_ST_WRITE_SEND;
          }
          break;
       }
 
-      case ANB_FSI_WF_ST_PROBE_CLOSE_WAIT:
-      case ANB_FSI_WF_ST_OLD_DELETE_WAIT:
       case ANB_FSI_WF_ST_CLOSE_WAIT:
+      {
          if( fFailed )
          {
             anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_MODULE_ERROR, eMsgResult, bFsiError );
          }
+
+         if( anb_fsi_sWriteFile.eResult == ANB_FSI_WRITE_FILE_OK )
+         {
+            eNext = ANB_FSI_WF_ST_INST_DELETE_SEND;
+         }
+         else
+         {
+            eNext = anb_fsi_WriteFileAfterError( eNext );
+         }
          break;
+      }
 
       case ANB_FSI_WF_ST_FILE_DELETE_WAIT:
       case ANB_FSI_WF_ST_INST_DELETE_WAIT:
@@ -1214,23 +1317,35 @@ static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eM
          {
             anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_MODULE_ERROR, eMsgResult, bFsiError );
          }
+         if( eNext == ANB_FSI_WF_ST_FILE_DELETE_WAIT )
+         {
+            eNext = ANB_FSI_WF_ST_INST_DELETE_SEND;
+         }
+         else
+         {
+            eNext = ANB_FSI_WF_ST_DONE;
+         }
          break;
       }
 
       default:
+      {
          /*
          ** No write active, ignore.
          */
          return;
+      }
    }
 
-   anb_fsi_WriteFileContinue();
+   anb_fsi_WriteFileSetState( eNext );
 
    return;
 }
 
 /*------------------------------------------------------------------------------
-** Common start of the complete file write, see ANB_FSI_WriteFile().
+** Common start of the complete file write, see ANB_FSI_WriteFile(). The write
+** has been claimed (state ANB_FSI_WF_ST_CREATE_WAIT), and the data source is
+** set up.
 **------------------------------------------------------------------------------
 ** Arguments:
 **    pacName    - Path + name of the file.
@@ -1256,11 +1371,7 @@ static ABCC_ErrorCodeType anb_fsi_WriteFileStart( char* pacName, UINT16 iFlags, 
 #endif
 
    eError = ANB_FSI_Create( anb_fsi_WriteFileResponse );
-   if( eError == ABCC_EC_NO_ERROR )
-   {
-      anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_CREATE_WAIT;
-   }
-   else
+   if( eError != ABCC_EC_NO_ERROR )
    {
 #if ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN
       anb_fsi_WriteFileRestoreFrag();
@@ -1663,13 +1774,14 @@ ABCC_ErrorCodeType ANB_FSI_FileRename( UINT16 iInstance, char* pacOld, char* pac
    return( ABCC_EC_NO_ERROR );
 }
 
-ABCC_ErrorCodeType ANB_FSI_FileRead( UINT16 iInstance, UINT8* pbDest, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
+/* See the description in the header file. */
+ABCC_ErrorCodeType ANB_FSI_FileReadExt( UINT16 iInstance, void* pxDest, UINT16 iDestOctetOffset, BOOL fPacked, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
 {
    ABP_MsgType*                  psMsg;
    anb_fsi_TransactionEntryType* psEntry;
 
    if( ( iInstance == 0 ) ||
-       ( pbDest == NULL ) ||
+       ( pxDest == NULL ) ||
        ( iReqSize == 0 ) ||
        ( iReqSize > ABCC_CFG_MAX_MSG_SIZE ) ||
        ( piActSize == NULL ) ||
@@ -1696,7 +1808,9 @@ ABCC_ErrorCodeType ANB_FSI_FileRead( UINT16 iInstance, UINT8* pbDest, UINT16 iRe
 
    psEntry->bSrcId = ABCC_GetMsgSourceId( psMsg );
    psEntry->pnCallback = pnCallback;
-   psEntry->uArgs.sFRead.pbDest = pbDest;
+   psEntry->uArgs.sFRead.pxDest = pxDest;
+   psEntry->uArgs.sFRead.iDestOctetOffset = iDestOctetOffset;
+   psEntry->uArgs.sFRead.fPacked = fPacked;
    psEntry->uArgs.sFRead.piActualSize = piActSize;
 
    if( ABCC_SendCmdMsg( psMsg, anb_fsi_MsgResponseHandler ) != ABCC_EC_NO_ERROR )
@@ -1709,9 +1823,68 @@ ABCC_ErrorCodeType ANB_FSI_FileRead( UINT16 iInstance, UINT8* pbDest, UINT16 iRe
    return( ABCC_EC_NO_ERROR );
 }
 
+ABCC_ErrorCodeType ANB_FSI_FileRead( UINT16 iInstance, UINT8* pbDest, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
+{
+   return( ANB_FSI_FileReadExt( iInstance, pbDest, 0, FALSE, iReqSize, piActSize, pnCallback ) );
+}
+
 ABCC_ErrorCodeType ANB_FSI_FileWrite( UINT16 iInstance, UINT8* pbSrc, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
 {
-   return( anb_fsi_FileWriteSend( iInstance, pbSrc, 0, FALSE, iReqSize, piActSize, pnCallback ) );
+   return( ANB_FSI_FileWriteExt( iInstance, pbSrc, 0, FALSE, iReqSize, piActSize, pnCallback ) );
+}
+
+/* See the description in the header file. */
+ABCC_ErrorCodeType ANB_FSI_FileWriteExt( UINT16 iInstance, const void* pxSrc, UINT16 iSrcOctetOffset, BOOL fPacked, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
+{
+   ABP_MsgType*                  psMsg;
+   anb_fsi_TransactionEntryType* psEntry;
+
+   if( ( iInstance == 0 ) ||
+       ( pxSrc == NULL ) ||
+       ( iReqSize == 0 ) ||
+       ( iReqSize > ABCC_CFG_MAX_MSG_SIZE ) ||
+       ( piActSize == NULL ) ||
+       ( pnCallback == NULL ) )
+   {
+      return( ABCC_EC_PARAMETER_NOT_VALID );
+   }
+
+   psEntry = anb_fsi_AllocTransactionEntry();
+   if( !psEntry )
+   {
+      return( ABCC_EC_NO_RESOURCES );
+   }
+
+   psMsg = ABCC_GetCmdMsgBuffer();
+   if( psMsg == NULL )
+   {
+      anb_fsi_FreeTransactionEntry( psEntry );
+      return( ABCC_EC_OUT_OF_MSG_BUFFERS );
+   }
+
+   ABCC_SetMsgHeader( psMsg, ABP_OBJ_NUM_FSI, iInstance, 0, ABP_FSI_CMD_FILE_WRITE, iReqSize, ABCC_GetNewSourceId() );
+   ABCC_SetMsgCmdExt( psMsg, 0 );
+   if( fPacked )
+   {
+      ABCC_PORT_CopyOctets( ABCC_GetMsgDataPtr( psMsg ), 0, pxSrc, iSrcOctetOffset, iReqSize );
+   }
+   else
+   {
+      ABCC_SetMsgString( psMsg, (const char*)pxSrc, iReqSize, 0 );
+   }
+
+   psEntry->bSrcId = ABCC_GetMsgSourceId( psMsg );
+   psEntry->pnCallback = pnCallback;
+   psEntry->uArgs.sFWrite.piActualSize = piActSize;
+
+   if( ABCC_SendCmdMsg( psMsg, anb_fsi_MsgResponseHandler ) != ABCC_EC_NO_ERROR )
+   {
+      ABCC_ReturnMsgBuffer( &psMsg );
+      anb_fsi_FreeTransactionEntry( psEntry );
+      return( ABCC_EC_NO_RESOURCES );
+   }
+
+   return( ABCC_EC_NO_ERROR );
 }
 
 ABCC_ErrorCodeType ANB_FSI_DirectoryOpen( UINT16 iInstance, char* pacName, ANB_FSI_CompletionCbfType pnCallback )
@@ -1997,6 +2170,35 @@ ABCC_ErrorCodeType ANB_FSI_DirectoryChange( UINT16 iInstance, char* pacName, ANB
 }
 
 #if ANB_FSI_WRITE_FILE_ENABLED
+/*------------------------------------------------------------------------------
+** Claim the complete file write data for a new write. Only one write can be
+** active at a time. The state is checked and set in one critical section, so
+** that two callers in different contexts cannot both start a write.
+**------------------------------------------------------------------------------
+** Arguments:
+**    -
+** Returns:
+**    ABCC_EC_NO_ERROR if the data was claimed, ABCC_EC_NO_RESOURCES if a write
+**    is active.
+**------------------------------------------------------------------------------
+*/
+static ABCC_ErrorCodeType anb_fsi_WriteFileClaim( void )
+{
+   ABCC_ErrorCodeType eError;
+   ABCC_PORT_UseCritical();
+
+   eError = ABCC_EC_NO_RESOURCES;
+
+   ABCC_PORT_EnterCritical();
+   if( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_IDLE )
+   {
+      anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_CREATE_WAIT;
+      eError = ABCC_EC_NO_ERROR;
+   }
+   ABCC_PORT_ExitCritical();
+
+   return( eError );
+}
 
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
 ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, ANB_FSI_WriteFileReadCbfType pnRead, void* pxContext, ANB_FSI_WriteFileDoneCbfType pnDone )
@@ -2014,7 +2216,13 @@ ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, ANB_FSI_Writ
       return( eError );
    }
 
-   anb_fsi_sWriteFile.pnRead = pnRead;
+   eError = anb_fsi_WriteFileClaim();
+   if( eError != ABCC_EC_NO_ERROR )
+   {
+      return( eError );
+   }
+
+   anb_fsi_sWriteFile.pnReadSource = pnRead;
 
    return( anb_fsi_WriteFileStart( pacName, iFlags, pxContext, pnDone ) );
 }
@@ -2039,6 +2247,12 @@ ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, const void* 
       return( ABCC_EC_PARAMETER_NOT_VALID );
    }
 
+   eError = anb_fsi_WriteFileClaim();
+   if( eError != ABCC_EC_NO_ERROR )
+   {
+      return( eError );
+   }
+
    anb_fsi_sWriteFile.pbData = (const UINT8*)pxData;
    anb_fsi_sWriteFile.iDataOctet = 0;
    anb_fsi_sWriteFile.lRemaining = lSize;
@@ -2050,78 +2264,230 @@ ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, const void* 
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
 ABCC_ErrorCodeType ANB_FSI_WriteFileBufferDone( BOOL fSuccess, UINT16 iSize )
 {
-   if( !anb_fsi_sWriteFile.fReadPending )
+   ABCC_ErrorCodeType eReturn;
+   ABCC_PORT_UseCritical();
+
+   if( !anb_fsi_sWriteFile.fSourcePending )
    {
       return( ABCC_EC_INCORRECT_STATE );
    }
+
+   eReturn = ABCC_EC_NO_ERROR;
 
    if( !anb_fsi_WriteFileCookieOk() )
    {
       /*
       ** The application wrote beyond the buffer, end the transfer.
       */
-      anb_fsi_sWriteFile.fReadPending = FALSE;
-      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
-      anb_fsi_WriteFileContinue();
-      return( ABCC_EC_MSG_BUFFER_CORRUPTED );
+      fSuccess = FALSE;
+      eReturn = ABCC_EC_MSG_BUFFER_CORRUPTED;
    }
-
-   if( fSuccess && ( iSize > anb_fsi_sWriteFile.iReadMax ) )
+   else if( fSuccess && ( iSize > anb_fsi_sWriteFile.iMaxBlockSize ) )
    {
       ABCC_LOG_WARNING( ABCC_EC_PARAMETER_NOT_VALID,
          (UINT32)iSize,
          "Write file buffer size %u > buffer size %u\n",
          (unsigned int)iSize,
-         (unsigned int)anb_fsi_sWriteFile.iReadMax );
+         (unsigned int)anb_fsi_sWriteFile.iMaxBlockSize );
       /*
       ** The same as for a read callback that reports a too large size, the
       ** transfer is ended.
       */
-      anb_fsi_sWriteFile.fReadPending = FALSE;
-      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
-      anb_fsi_WriteFileContinue();
-      return( ABCC_EC_PARAMETER_NOT_VALID );
-   }
-
-   anb_fsi_sWriteFile.fReadPending = FALSE;
-
-   if( fSuccess )
-   {
-      anb_fsi_sWriteFile.iBlockSize = iSize;
-      if( iSize == 0 )
-      {
-         anb_fsi_sWriteFile.fSourceDone = TRUE;
-      }
-   }
-   else
-   {
-      anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_SOURCE_ERROR, ABP_ERR_NO_ERROR, 0 );
+      fSuccess = FALSE;
+      eReturn = ABCC_EC_PARAMETER_NOT_VALID;
    }
 
    /*
-   ** Send the data, or end the transfer if this was the last block, or the
-   ** source failed, or an abort is pending.
+   ** Hand the buffer back. The next ANB_FSI_WriteFileRun() sends the data, or
+   ** ends the transfer if this was the last block, or the source failed, or an
+   ** abort is pending.
    */
-   anb_fsi_WriteFileContinue();
+   ABCC_PORT_EnterCritical();
+   if( anb_fsi_sWriteFile.fSourcePending )
+   {
+      anb_fsi_sWriteFile.fSourcePending = FALSE;
+      anb_fsi_sWriteFile.fSourceFailed = !fSuccess;
+      if( fSuccess )
+      {
+         anb_fsi_sWriteFile.iBlockSize = iSize;
+         if( iSize == 0 )
+         {
+            anb_fsi_sWriteFile.fSourceDone = TRUE;
+            if( !anb_fsi_sWriteFile.fAbortRequested )
+            {
+               anb_fsi_sWriteFile.fDataComplete = TRUE;
+            }
+         }
+      }
+      anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_WRITE_SEND;
+   }
+   else
+   {
+      eReturn = ABCC_EC_INCORRECT_STATE;
+   }
+   ABCC_PORT_ExitCritical();
 
-   return( ABCC_EC_NO_ERROR );
+   return( eReturn );
 }
 #endif /* ANB_FSI_WRITE_FILE_CBF_ENABLED */
 
 ABCC_ErrorCodeType ANB_FSI_WriteFileAbort( void )
 {
-   if( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_IDLE )
-   {
-      return( ABCC_EC_INCORRECT_STATE );
-   }
+   ABCC_ErrorCodeType eError;
+   ABCC_PORT_UseCritical();
 
    /*
    ** The command that is already sent is completed first, the abort is acted
-   ** on in anb_fsi_WriteFileContinue().
+   ** on when the state is set for the next step (anb_fsi_WriteFileSetState()).
+   ** It is too late if all data has been written.
    */
-   anb_fsi_sWriteFile.fAbortRequested = TRUE;
+   ABCC_PORT_EnterCritical();
+   if( ( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_IDLE ) ||
+       ( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_DONE ) ||
+       anb_fsi_sWriteFile.fDataComplete )
+   {
+      eError = ABCC_EC_INCORRECT_STATE;
+   }
+   else
+   {
+      anb_fsi_sWriteFile.fAbortRequested = TRUE;
+      eError = ABCC_EC_NO_ERROR;
+   }
+   ABCC_PORT_ExitCritical();
 
-   return( ABCC_EC_NO_ERROR );
+   return( eError );
+}
+
+void ANB_FSI_WriteFileRun( void )
+{
+   anb_fsi_WriteFileStateType eState;
+   anb_fsi_WriteFileStateType ePrevState;
+   ABCC_ErrorCodeType         eError;
+   UINT16                     iInstance;
+
+   /*
+   ** Work through the steps that need no response, for example the decision to
+   ** close the file after the last block, in the same call.
+   */
+   ePrevState = ANB_FSI_WF_ST_IDLE;
+   eState = anb_fsi_WriteFileGetState();
+
+   while( eState != ePrevState )
+   {
+      ePrevState = eState;
+
+      switch( eState )
+      {
+         case ANB_FSI_WF_ST_PROBE_OPEN_SEND:
+         case ANB_FSI_WF_ST_PROBE_CLOSE_SEND:
+         case ANB_FSI_WF_ST_OLD_DELETE_SEND:
+         case ANB_FSI_WF_ST_OPEN_SEND:
+         case ANB_FSI_WF_ST_WRITE_SEND:
+         case ANB_FSI_WF_ST_CLOSE_SEND:
+         case ANB_FSI_WF_ST_FILE_DELETE_SEND:
+         case ANB_FSI_WF_ST_INST_DELETE_SEND:
+         case ANB_FSI_WF_ST_DONE:
+         {
+            /*
+            ** An abort or an error is turned into the result and the steps
+            ** that are not needed for the clean up are skipped. This also
+            ** applies to a state that was set by
+            ** ANB_FSI_WriteFileBufferDone().
+            */
+            anb_fsi_WriteFileSetState( eState );
+            eState = anb_fsi_WriteFileGetState();
+            break;
+         }
+
+         default:
+         {
+            /*
+            ** Nothing to send. Either no write is active, or the response of
+            ** a command is awaited, or the application owns the buffer.
+            */
+            return;
+         }
+      }
+
+      switch( eState )
+      {
+         case ANB_FSI_WF_ST_PROBE_OPEN_SEND:
+         {
+            anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_PROBE_OPEN_WAIT );
+            eError = ANB_FSI_FileOpen( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pacName, ABP_FSI_FILE_OPEN_READ_MODE, anb_fsi_WriteFileResponse );
+            anb_fsi_WriteFileSendResult( eError, ANB_FSI_WF_ST_PROBE_OPEN_SEND );
+            break;
+         }
+
+         case ANB_FSI_WF_ST_PROBE_CLOSE_SEND:
+         {
+            anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_PROBE_CLOSE_WAIT );
+            eError = ANB_FSI_FileClose( anb_fsi_sWriteFile.iInstance, &anb_fsi_sWriteFile.lFileSize, anb_fsi_WriteFileResponse );
+            anb_fsi_WriteFileSendResult( eError, ANB_FSI_WF_ST_PROBE_CLOSE_SEND );
+            break;
+         }
+
+         case ANB_FSI_WF_ST_OLD_DELETE_SEND:
+         {
+            anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_OLD_DELETE_WAIT );
+            eError = ANB_FSI_FileDelete( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pacName, anb_fsi_WriteFileResponse );
+            anb_fsi_WriteFileSendResult( eError, ANB_FSI_WF_ST_OLD_DELETE_SEND );
+            break;
+         }
+
+         case ANB_FSI_WF_ST_OPEN_SEND:
+         {
+            anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_OPEN_WAIT );
+            eError = ANB_FSI_FileOpen( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pacName, ABP_FSI_FILE_OPEN_WRITE_MODE, anb_fsi_WriteFileResponse );
+            anb_fsi_WriteFileSendResult( eError, ANB_FSI_WF_ST_OPEN_SEND );
+            break;
+         }
+
+         case ANB_FSI_WF_ST_WRITE_SEND:
+            anb_fsi_WriteFileStepWrite();
+            break;
+
+         case ANB_FSI_WF_ST_CLOSE_SEND:
+         {
+            anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_CLOSE_WAIT );
+            eError = ANB_FSI_FileClose( anb_fsi_sWriteFile.iInstance, &anb_fsi_sWriteFile.lFileSize, anb_fsi_WriteFileResponse );
+            anb_fsi_WriteFileSendResult( eError, ANB_FSI_WF_ST_CLOSE_SEND );
+            break;
+         }
+
+         case ANB_FSI_WF_ST_FILE_DELETE_SEND:
+         {
+            anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_FILE_DELETE_WAIT );
+            eError = ANB_FSI_FileDelete( anb_fsi_sWriteFile.iInstance, anb_fsi_sWriteFile.pacName, anb_fsi_WriteFileResponse );
+            anb_fsi_WriteFileSendResult( eError, ANB_FSI_WF_ST_FILE_DELETE_SEND );
+            break;
+         }
+
+         case ANB_FSI_WF_ST_INST_DELETE_SEND:
+         {
+            iInstance = anb_fsi_sWriteFile.iInstance;
+            anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_INST_DELETE_WAIT );
+            eError = ANB_FSI_Delete( iInstance, anb_fsi_WriteFileResponse );
+            if( eError == ABCC_EC_NO_ERROR )
+            {
+               anb_fsi_sWriteFile.iInstance = 0;
+            }
+            anb_fsi_WriteFileSendResult( eError, ANB_FSI_WF_ST_INST_DELETE_SEND );
+            break;
+         }
+
+         case ANB_FSI_WF_ST_DONE:
+            anb_fsi_WriteFileFinish();
+            return;
+
+         default:
+            return;
+      }
+
+      eState = anb_fsi_WriteFileGetState();
+   }
+
+   return;
 }
 #endif /* ANB_FSI_WRITE_FILE_ENABLED */
 

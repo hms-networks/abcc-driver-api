@@ -295,6 +295,9 @@
 #ifndef ANB_FSI_WRITE_FILE_SEND_RETRIES
    #define ANB_FSI_WRITE_FILE_SEND_RETRIES         ( 0 )
 #endif
+#if ( ANB_FSI_WRITE_FILE_SEND_RETRIES < 0 ) || ( ANB_FSI_WRITE_FILE_SEND_RETRIES > 255 )
+   #error "ANB_FSI_WRITE_FILE_SEND_RETRIES must be in the range 0 to 255"
+#endif
 
 /*------------------------------------------------------------------------------
 ** Application data Object (0xFE)

@@ -1035,6 +1035,7 @@ static void anb_fsi_WriteFileSetComplete( void )
 */
 static void anb_fsi_WriteFileSetState( anb_fsi_WriteFileStateType eNext )
 {
+   anb_fsi_WriteFileStateType eAfterError;
    ABCC_PORT_UseCritical();
 
    /*
@@ -1049,7 +1050,16 @@ static void anb_fsi_WriteFileSetState( anb_fsi_WriteFileStateType eNext )
    if( ( anb_fsi_sWriteFile.eResult != ANB_FSI_WRITE_FILE_OK ) &&
        anb_fsi_WriteFileIsWorkState( eNext ) )
    {
-      eNext = anb_fsi_WriteFileAfterError( eNext );
+      eAfterError = anb_fsi_WriteFileAfterError( eNext );
+      if( eAfterError != eNext )
+      {
+         /*
+         ** The clean up command gets its own retries, not the rest of
+         ** the command that has been skipped.
+         */
+         anb_fsi_sWriteFile.bRetriesLeft = ANB_FSI_WRITE_FILE_SEND_RETRIES;
+         eNext = eAfterError;
+      }
    }
 
    ABCC_PORT_EnterCritical();
@@ -1106,7 +1116,7 @@ static void anb_fsi_WriteFileSendResult( ABCC_ErrorCodeType eError, anb_fsi_Writ
       anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
       anb_fsi_WriteFileSetState( anb_fsi_WriteFileAfterError( eSendState ) );
    }
-   
+
    return;
 }
 
@@ -1179,6 +1189,16 @@ static void anb_fsi_WriteFileStepWrite( void )
    if( anb_fsi_sWriteFile.fSourceDone )
    {
       anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_CLOSE_SEND );
+      return;
+   }
+
+   /*
+   ** The read callback may have requested an abort. The file is then closed
+   ** without sending the block.
+   */
+   anb_fsi_WriteFileSetState( ANB_FSI_WF_ST_WRITE_SEND );
+   if( anb_fsi_WriteFileGetState() != ANB_FSI_WF_ST_WRITE_SEND )
+   {
       return;
    }
 
@@ -2453,6 +2473,12 @@ void ANB_FSI_WriteFileRun( void )
             return;
          }
       }
+
+      /*
+      ** A state that was changed by the normalization is not tried twice in
+      ** this call, so that a retry waits for the next call.
+      */
+      ePrevState = eState;
 
       switch( eState )
       {

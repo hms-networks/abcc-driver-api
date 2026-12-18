@@ -101,6 +101,7 @@ typedef UINT8 anb_fsi_BlockElementType;
 typedef enum
 {
    ANB_FSI_WF_ST_IDLE = 0,
+   ANB_FSI_WF_ST_INIT,           /* Reserved, data is being set up */
    ANB_FSI_WF_ST_CREATE_SEND,
    ANB_FSI_WF_ST_CREATE_WAIT,
    ANB_FSI_WF_ST_PROBE_OPEN_SEND,
@@ -517,9 +518,10 @@ static void anb_fsi_MsgResponseHandler( ABP_MsgType* psMsg )
 ** Claim the complete file write data for a new write. Only one write can be
 ** active at a time. The state is checked and set in one critical section, so
 ** that two callers in different contexts cannot both start a write. The state
-** ANB_FSI_WF_ST_CREATE_WAIT is ignored by ANB_FSI_WriteFileRun(), so the data
-** can be set up before the write is released with
-** ANB_FSI_WF_ST_CREATE_SEND (see anb_fsi_WriteFileStart()).
+** ANB_FSI_WF_ST_INIT is ignored by ANB_FSI_WriteFileRun() and is not finished
+** by a restart of the driver, so the data and the callbacks can be set up
+** before the write is released with ANB_FSI_WF_ST_CREATE_SEND (see
+** anb_fsi_WriteFileStart()).
 **------------------------------------------------------------------------------
 ** Arguments:
 **    -
@@ -538,7 +540,7 @@ static ABCC_ErrorCodeType anb_fsi_WriteFileClaim( void )
    ABCC_PORT_EnterCritical();
    if( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_IDLE )
    {
-      anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_CREATE_WAIT;
+      anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_INIT;
       eError = ABCC_EC_NO_ERROR;
    }
    ABCC_PORT_ExitCritical();
@@ -778,6 +780,14 @@ static void anb_fsi_WriteFileRestart( void )
       anb_fsi_sWriteFile.iInstance = 0;
       anb_fsi_sWriteFile.fModuleReset = TRUE;
    }
+   else
+   {
+      /*
+      ** Keep the slot reserved until the reset is done, so that a write that
+      ** is started in the meantime cannot be cleared by the reset.
+      */
+      anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_INIT;
+   }
    ABCC_PORT_ExitCritical();
 
    if( fIdle )
@@ -805,7 +815,12 @@ static anb_fsi_WriteFileStateType anb_fsi_WriteFileRunState( void )
    ABCC_PORT_UseCritical();
 
    ABCC_PORT_EnterCritical();
-   if( anb_fsi_sWriteFile.fModuleReset )
+   /*
+   ** A write that is still being set up is finished after it has been
+   ** released, so that its callbacks are valid.
+   */
+   if( anb_fsi_sWriteFile.fModuleReset &&
+       ( anb_fsi_sWriteFile.eState != ANB_FSI_WF_ST_INIT ) )
    {
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
       if( anb_fsi_sWriteFile.fSourcePending )
@@ -1523,7 +1538,7 @@ static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eM
 
 /*------------------------------------------------------------------------------
 ** Common start of the complete file write, see ANB_FSI_WriteFile(). The write
-** has been claimed (state ANB_FSI_WF_ST_CREATE_WAIT), and the data source is
+** has been claimed (state ANB_FSI_WF_ST_INIT), and the data source is
 ** set up. This function only releases the write. All commands, including the
 ** first one, are sent by ANB_FSI_WriteFileRun(), so this function does not
 ** access the transaction list or the message buffers of the driver and can be

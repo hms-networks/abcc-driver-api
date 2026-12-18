@@ -1052,18 +1052,26 @@ static void anb_fsi_WriteFileSendResult( ABCC_ErrorCodeType eError, anb_fsi_Writ
       return;
    }
 
-   if( ( ( eError == ABCC_EC_OUT_OF_MSG_BUFFERS ) || ( eError == ABCC_EC_NO_RESOURCES ) ) &&
-       ( anb_fsi_sWriteFile.bRetriesLeft > 0 ) )
+   if( ( eError == ABCC_EC_OUT_OF_MSG_BUFFERS ) || ( eError == ABCC_EC_NO_RESOURCES ) )
    {
-      anb_fsi_sWriteFile.bRetriesLeft--;
-      anb_fsi_WriteFileSetState( eSendState );
-      return;
+      if( anb_fsi_sWriteFile.bRetriesLeft > 0 )
+      {
+         /*
+         ** Send error, but there are retries left; try again next cycle
+         */
+         anb_fsi_sWriteFile.bRetriesLeft--;
+         anb_fsi_WriteFileSetState( eSendState );
+      }
+      else
+      {
+         /*
+         ** No retries left; reset number of retries and trigger error handling
+         */
+         anb_fsi_sWriteFile.bRetriesLeft = ANB_FSI_WRITE_FILE_SEND_RETRIES;
+         anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
+         anb_fsi_WriteFileSetState( anb_fsi_WriteFileAfterError( eSendState ) );
+      }
    }
-
-   anb_fsi_sWriteFile.bRetriesLeft = ANB_FSI_WRITE_FILE_SEND_RETRIES;
-   anb_fsi_WriteFileSetError( ANB_FSI_WRITE_FILE_NO_RESOURCES, ABP_ERR_NO_ERROR, 0 );
-   anb_fsi_WriteFileSetState( anb_fsi_WriteFileAfterError( eSendState ) );
-
    return;
 }
 

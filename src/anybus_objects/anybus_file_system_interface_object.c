@@ -578,8 +578,8 @@ static ABCC_ErrorCodeType anb_fsi_WriteFileCheckStart( const char* pacName, UINT
 #if ABCC_CFG_SPI_DYNAMIC_MSG_FRAG_LEN
 /*------------------------------------------------------------------------------
 ** Enlarge the SPI message fragment size to the maximum allowed, so that a
-** write command fits into a single SPI frame. The size before is remembered, see
-** anb_fsi_WriteFileRestoreFrag(). If the size cannot be changed the
+** write command fits into a single SPI frame. The size before is remembered,
+** see anb_fsi_WriteFileRestoreFrag(). If the size cannot be changed the
 ** transfer still works, but with fragmented messages. Nothing is changed if
 ** ANB_FSI_WRITE_FILE_KEEP_FRAG is set.
 **------------------------------------------------------------------------------

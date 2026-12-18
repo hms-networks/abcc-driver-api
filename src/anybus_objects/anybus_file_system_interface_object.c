@@ -199,6 +199,9 @@ anb_fsi_WriteFileType;
 ** Private forward declarations
 ********************************************************************************
 */
+#if ANB_FSI_WRITE_FILE_ENABLED
+static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eMsgResult, UINT8 bFsiError );
+#endif
 
 /*******************************************************************************
 ** Private Globals
@@ -508,7 +511,35 @@ static void anb_fsi_MsgResponseHandler( ABP_MsgType* psMsg )
 }
 
 #if ANB_FSI_WRITE_FILE_ENABLED
-static void anb_fsi_WriteFileResponse( UINT16 iInstance, ABP_MsgErrorCodeType eMsgResult, UINT8 bFsiError );
+/*------------------------------------------------------------------------------
+** Claim the complete file write data for a new write. Only one write can be
+** active at a time. The state is checked and set in one critical section, so
+** that two callers in different contexts cannot both start a write.
+**------------------------------------------------------------------------------
+** Arguments:
+**    -
+** Returns:
+**    ABCC_EC_NO_ERROR if the data was claimed, ABCC_EC_NO_RESOURCES if a write
+**    is active.
+**------------------------------------------------------------------------------
+*/
+static ABCC_ErrorCodeType anb_fsi_WriteFileClaim( void )
+{
+   ABCC_ErrorCodeType eError;
+   ABCC_PORT_UseCritical();
+
+   eError = ABCC_EC_NO_RESOURCES;
+
+   ABCC_PORT_EnterCritical();
+   if( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_IDLE )
+   {
+      anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_CREATE_WAIT;
+      eError = ABCC_EC_NO_ERROR;
+   }
+   ABCC_PORT_ExitCritical();
+
+   return( eError );
+}
 
 /*------------------------------------------------------------------------------
 ** Common checks of the parameters shared by the write functions.
@@ -1828,11 +1859,6 @@ ABCC_ErrorCodeType ANB_FSI_FileRead( UINT16 iInstance, UINT8* pbDest, UINT16 iRe
    return( ANB_FSI_FileReadExt( iInstance, pbDest, 0, FALSE, iReqSize, piActSize, pnCallback ) );
 }
 
-ABCC_ErrorCodeType ANB_FSI_FileWrite( UINT16 iInstance, UINT8* pbSrc, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
-{
-   return( ANB_FSI_FileWriteExt( iInstance, pbSrc, 0, FALSE, iReqSize, piActSize, pnCallback ) );
-}
-
 /* See the description in the header file. */
 ABCC_ErrorCodeType ANB_FSI_FileWriteExt( UINT16 iInstance, const void* pxSrc, UINT16 iSrcOctetOffset, BOOL fPacked, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
 {
@@ -1885,6 +1911,11 @@ ABCC_ErrorCodeType ANB_FSI_FileWriteExt( UINT16 iInstance, const void* pxSrc, UI
    }
 
    return( ABCC_EC_NO_ERROR );
+}
+
+ABCC_ErrorCodeType ANB_FSI_FileWrite( UINT16 iInstance, UINT8* pbSrc, UINT16 iReqSize, UINT16* piActSize, ANB_FSI_CompletionCbfType pnCallback )
+{
+   return( ANB_FSI_FileWriteExt( iInstance, pbSrc, 0, FALSE, iReqSize, piActSize, pnCallback ) );
 }
 
 ABCC_ErrorCodeType ANB_FSI_DirectoryOpen( UINT16 iInstance, char* pacName, ANB_FSI_CompletionCbfType pnCallback )
@@ -2170,36 +2201,6 @@ ABCC_ErrorCodeType ANB_FSI_DirectoryChange( UINT16 iInstance, char* pacName, ANB
 }
 
 #if ANB_FSI_WRITE_FILE_ENABLED
-/*------------------------------------------------------------------------------
-** Claim the complete file write data for a new write. Only one write can be
-** active at a time. The state is checked and set in one critical section, so
-** that two callers in different contexts cannot both start a write.
-**------------------------------------------------------------------------------
-** Arguments:
-**    -
-** Returns:
-**    ABCC_EC_NO_ERROR if the data was claimed, ABCC_EC_NO_RESOURCES if a write
-**    is active.
-**------------------------------------------------------------------------------
-*/
-static ABCC_ErrorCodeType anb_fsi_WriteFileClaim( void )
-{
-   ABCC_ErrorCodeType eError;
-   ABCC_PORT_UseCritical();
-
-   eError = ABCC_EC_NO_RESOURCES;
-
-   ABCC_PORT_EnterCritical();
-   if( anb_fsi_sWriteFile.eState == ANB_FSI_WF_ST_IDLE )
-   {
-      anb_fsi_sWriteFile.eState = ANB_FSI_WF_ST_CREATE_WAIT;
-      eError = ABCC_EC_NO_ERROR;
-   }
-   ABCC_PORT_ExitCritical();
-
-   return( eError );
-}
-
 #if ANB_FSI_WRITE_FILE_CBF_ENABLED
 ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, ANB_FSI_WriteFileReadCbfType pnRead, void* pxContext, ANB_FSI_WriteFileDoneCbfType pnDone )
 {

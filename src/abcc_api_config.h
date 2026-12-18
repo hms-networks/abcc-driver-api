@@ -287,8 +287,7 @@
 ** up (closing and deleting the file, deleting the FSI instance) is done in the
 ** same way, with the same number of retries for each command.
 **
-** The first command is sent by ANB_FSI_WriteFile() itself, which returns the
-** error without retries.
+** This includes the first command, which is also sent by ABCC_API_Run().
 **
 ** Default is 0, no retries.
 **------------------------------------------------------------------------------

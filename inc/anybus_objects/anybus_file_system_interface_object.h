@@ -165,8 +165,9 @@ ANB_FSI_WriteFileReadResultType;
 ** again only when the module has accepted all data of the previous call. The
 ** application owns the buffer from the call until the callback returns
 ** ANB_FSI_WRITE_FILE_READ_DONE or ANB_FSI_WRITE_FILE_READ_ERROR, or until
-** ANB_FSI_WriteFileBufferDone() has been called after the callback returned
-** ANB_FSI_WRITE_FILE_READ_PENDING. It must not be used after that.
+** ANB_FSI_WriteFileBufferDone() has been called after the callback started
+** to take the buffer over (ANB_FSI_WRITE_FILE_READ_PENDING). It must not be
+** used after that.
 **
 ** A magic cookie behind the buffer detects writes beyond 'iMaxSize'. It is
 ** checked when the buffer is returned. If it is damaged, a fatal event
@@ -555,9 +556,10 @@ EXTFUNC ABCC_ErrorCodeType ANB_FSI_DirectoryChange( UINT16 iInstance, char* pacN
 **
 ** The responses of the module only select the next step. The next command is
 ** sent by ABCC_API_Run() (ANB_FSI_WriteFileRun()), after the message buffer of
-** the response has been released. The first command is sent by this function.
-** If a command cannot be sent for lack of message buffers or other resources,
-** it is tried again at the next call of ABCC_API_Run(), up to
+** the response has been released. This includes the first command (Create),
+** this function only starts the transfer. If a command cannot be sent for
+** lack of message buffers or other resources, it is tried again at the next
+** call of ABCC_API_Run(), up to
 ** ANB_FSI_WRITE_FILE_SEND_RETRIES times (default 0, see abcc_api_config.h).
 ** After that the transfer ends with ANB_FSI_WRITE_FILE_NO_RESOURCES. The
 ** clean up (close and delete the file, delete the instance) can fail for the
@@ -607,9 +609,7 @@ EXTFUNC ABCC_ErrorCodeType ANB_FSI_DirectoryChange( UINT16 iInstance, char* pacN
 **    buffer source) or 'pnRead' (read callback source) is NULL.
 **    ABCC_EC_PARAMETER_NOT_VALID if the file name is not valid, 'lSize' is 0 or
 **    reserved flags are set.
-**    ABCC_EC_NO_RESOURCES if a transfer is already active, or
-**    ABCC_EC_OUT_OF_MSG_BUFFERS if the first message could not be sent (no
-**    retries are made).
+**    ABCC_EC_NO_RESOURCES if a transfer is already active.
 **    The done callback is not called if an error is returned.
 **------------------------------------------------------------------------------
 */
@@ -629,9 +629,13 @@ EXTFUNC ABCC_ErrorCodeType ANB_FSI_WriteFile( char* pacName, UINT16 iFlags, cons
 ** only hands the buffer back, it neither sends a command nor calls a callback.
 ** It may be called from any context (see ANB_FSI_WriteFile() for the
 ** requirements), for example from the completion interrupt of a DMA transfer.
-** It must not be called before the read callback has returned
-** ANB_FSI_WRITE_FILE_READ_PENDING, and not from within the read callback
-** (return ANB_FSI_WRITE_FILE_READ_DONE there instead). The call is then
+** It can be called as soon as the read callback has been called, also before
+** the callback has returned ANB_FSI_WRITE_FILE_READ_PENDING, for example if
+** the completion interrupt of a DMA transfer started by the callback comes
+** early. The completion is not lost. It is only used if the callback returns
+** ANB_FSI_WRITE_FILE_READ_PENDING. If the callback returns
+** ANB_FSI_WRITE_FILE_READ_DONE or ANB_FSI_WRITE_FILE_READ_ERROR, a call from
+** within the callback has no effect. If no buffer is owned, the call is
 ** rejected with ABCC_EC_INCORRECT_STATE.
 **
 ** If the transfer is aborted while the application owns the buffer, the abort

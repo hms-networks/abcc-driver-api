@@ -98,6 +98,30 @@
 #endif
 
 /*------------------------------------------------------------------------------
+** ABCC_API_CBF_ERROR_REPORTING_ENABLED               1 - Enable / 0 - Disable
+**
+** Allows the following callback functions of the command handler lookup table
+** (ABCC_API_COMMAND_RESPONSE_LIST) to report an error to the ABCC:
+**    - Get_Attribute callbacks (_GET_CBFUNC)
+**    - Set_Attribute callbacks (_SET_CBFUNC)
+**    - Get_Enum_String callbacks (_GET_ENUM_STR_CBFUNC)
+**
+** A callback reports an error by calling ABCC_API_SetCbfError() (see
+** abcc_api_command_handler_lookup.h) before it returns. The API then sends an
+** error response with the reported ABP error code, and with the object
+** specific error code if the error code is ABP_ERR_OBJ_SPECIFIC, instead of
+** the normal response. The prototypes of the callbacks are not changed.
+**
+** If disabled (default), the callbacks cannot report errors and the behavior
+** is the same as in earlier versions of the driver API. The function
+** ABCC_API_SetCbfError() is only available if enabled.
+**------------------------------------------------------------------------------
+*/
+#ifndef ABCC_API_CBF_ERROR_REPORTING_ENABLED
+   #define ABCC_API_CBF_ERROR_REPORTING_ENABLED 0
+#endif
+
+/*------------------------------------------------------------------------------
 ** Define this in abcc_driver_config.h to be notified about error events
 ** reported by the driver.
 **

@@ -49,6 +49,50 @@
 */
 
 /*------------------------------------------------------------------------------
+** Error reporting for the Get_Attribute, Set_Attribute and Get_Enum_String
+** callback functions (_GET_CBFUNC, _SET_CBFUNC and _GET_ENUM_STR_CBFUNC
+** macros).
+**
+** Available if ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1
+** (abcc_api_config.h). The prototypes of the callback functions are not
+** affected.
+**
+** A callback calls ABCC_API_SetCbfError() before it returns to make the API
+** answer the command with an error response instead of the normal response.
+** The value returned by the callback (Get, Get_Enum_String) is then discarded.
+** Without a call, the command is answered normally.
+**
+** Get_Enum_String: Without error reporting, the callback can only return FALSE,
+** which the API answers with ABP_ERR_INV_CMD_EXT_1 (unknown enum value). With
+** error reporting, the callback can report other errors as well and the
+** reported error replaces ABP_ERR_INV_CMD_EXT_1.
+**
+** Variable data size attributes (strings and buffers):
+**    Get: The callback returns the size of the data it has written. If the
+**         data does not fit into the buffer given by the API, report
+**         ABP_ERR_MSG_CHANNEL_TOO_SMALL (or another suitable error) instead.
+**    Set: The callback receives the size of the data and can reject it with
+**         e.g. ABP_ERR_NOT_ENOUGH_DATA, ABP_ERR_TOO_MUCH_DATA or
+**         ABP_ERR_OUT_OF_RANGE.
+**------------------------------------------------------------------------------
+** Arguments:
+**       bErrorCode         - ABP error code (ABP_MsgErrorCodeType). If it is
+**                            ABP_ERR_NO_ERROR, a previously reported error in
+**                            the same callback is cleared. If the last call
+**                            reports an error code, that is the one sent.
+**       bObjSpecificError  - Object specific error code. Only sent if
+**                            bErrorCode is ABP_ERR_OBJ_SPECIFIC, otherwise
+**                            it is ignored.
+**
+** Returns:
+**       None.
+**------------------------------------------------------------------------------
+*/
+#if ABCC_API_CBF_ERROR_REPORTING_ENABLED
+void ABCC_API_SetCbfError( UINT8 bErrorCode, UINT8 bObjSpecificError );
+#endif
+
+/*------------------------------------------------------------------------------
 ** Application Object (0xFF)
 **------------------------------------------------------------------------------
 */

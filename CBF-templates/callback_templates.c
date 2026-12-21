@@ -61,10 +61,21 @@
 ** "_Get" callbacks, which can only return a value and cannot report an error,
 ** e.g. that the attribute cannot be read in the current state. If such
 ** feedback is needed, these attributes have to be implemented via the message
-** hook as well. Note that this limitation exists at the time of writing
-** (2026). It may be removed in a future version of the driver API, so check
-** the current documentation and release notes before implementing the message
-** hook.
+** hook as well, unless error reporting for the callbacks is enabled (see
+** below).
+**
+** Error reporting: If ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1
+** (abcc_api_config.h), a "_Get", "_Set" or "_GetEnumString" callback can call
+** ABCC_API_SetCbfError() before it returns to make the API answer with an
+** error response. The error code is an
+** ABP error code, optionally with an object specific error code
+** (ABP_ERR_OBJ_SPECIFIC). The prototypes of the callbacks are the same as
+** shown in this file. Example in a "_Set" callback:
+**
+**    ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 );
+**
+** See abcc_api_command_handler_lookup.h for the details, also for attributes
+** with variable data size.
 ********************************************************************************
 */
 

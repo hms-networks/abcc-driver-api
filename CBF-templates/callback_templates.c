@@ -26,6 +26,7 @@
 **    - PROFINET IO (0xF6)
 **    - EtherCAT (0xF5)
 **    - BACnet (0xEF)
+**    - Sync (0xEE)
 **    - POWERLINK (0xE9)
 **    - CC-Link IE Field (0xE6)
 **    - OPC UA (0xE3)
@@ -48,34 +49,19 @@
 ** application. For the simplest working example, refer to
 ** implemented_callback_functions.c.
 **
-** The Sync object (0xEE) is not included as functions. It cannot be
-** implemented via the command handler lookup table and these callbacks. Some
-** of its instance attributes support Set_Attribute, and the new value must be
-** evaluated, with an error response if it is invalid or out of range. This is
-** not possible with the table lookup and callbacks. The Sync object has to be
-** implemented via the message hook (ABCC_API_CbfCommandMessageHook(), enabled
-** with ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED). The same applies to every other
-** attribute for which an error response may be necessary. This is mainly a
-** problem for the "_Set" callbacks, which have no return value and cannot
-** report a result, e.g. that a value is out of range. It can also affect the
-** "_Get" callbacks, which can only return a value and cannot report an error,
-** e.g. that the attribute cannot be read in the current state. If such
-** feedback is needed, these attributes have to be implemented via the message
-** hook as well, unless error reporting for the callbacks is enabled (see
-** below).
-**
-** Error reporting: If ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1
-** (abcc_api_config.h), a "_Get", "_Set" or "_GetEnumString" callback can call
-** ABCC_API_SetCbfError() before it returns to make the API answer with an
-** error response. The error code is an
-** ABP error code, optionally with an object specific error code
-** (ABP_ERR_OBJ_SPECIFIC). The prototypes of the callbacks are the same as
-** shown in this file. Example in a "_Set" callback:
+** Error reporting: The "_Get", "_Set" and "_GetEnumString" callbacks can report
+** an error to the module, e.g. that a value is out of range or that an
+** attribute cannot be read in the current state. This requires that
+** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1 (abcc_api_config.h). The
+** callback then calls ABCC_API_SetCbfError() before it returns, and the driver
+** API answers the command with an error response instead of the normal
+** response. The error code is an ABP error code, optionally with an object
+** specific error code (ABP_ERR_OBJ_SPECIFIC). The prototypes of the callbacks
+** are the same as shown in this file. Example in a "_Set" callback:
 **
 **    ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 );
 **
-** See abcc_api.h for the details, also for attributes
-** with variable data size.
+** See abcc_api.h for the details, also for attributes with variable data size.
 ********************************************************************************
 */
 
@@ -456,13 +442,10 @@ void ABCC_CbfApplicationObjFirmwareAvailable_Set( BOOL8 fValue )
    #error "ABCC_CbfApplicationObjFirmwareAvailable_Set()" has not been ported!
 
    /*
-   ** NOTE: A Set callback has no return value and cannot report a result to
-   ** the module, so it cannot reject a value with an error response. If the
-   ** value has to be validated, or if the command has to be answered with an
-   ** error code, do not use this callback. Implement the attribute with the
-   ** command message hook instead (ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED and
-   ** ABCC_API_CbfCommandMessageHook()). This limitation exists at the time of
-   ** writing (2026) and may be removed in a future version of the driver API.
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
    */
 
    /*
@@ -718,13 +701,10 @@ void ABCC_CbfProfibusObjPrmData_Set( void* pvPackedArrSrc, UINT16 iSizeBytes )
    #error "ABCC_CbfProfibusObjPrmData_Set()" has not been ported!
 
    /*
-   ** NOTE: A Set callback has no return value and cannot report a result to
-   ** the module, so it cannot reject a value with an error response. If the
-   ** value has to be validated, or if the command has to be answered with an
-   ** error code, do not use this callback. Implement the attribute with the
-   ** command message hook instead (ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED and
-   ** ABCC_API_CbfCommandMessageHook()). This limitation exists at the time of
-   ** writing (2026) and may be removed in a future version of the driver API.
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
    */
 
    /*
@@ -812,13 +792,10 @@ void ABCC_CbfProfibusObjExpectedCfgData_Set( void* pvPackedArrSrc, UINT16 iSizeB
    #error "ABCC_CbfProfibusObjExpectedCfgData_Set()" has not been ported!
 
    /*
-   ** NOTE: A Set callback has no return value and cannot report a result to
-   ** the module, so it cannot reject a value with an error response. If the
-   ** value has to be validated, or if the command has to be answered with an
-   ** error code, do not use this callback. Implement the attribute with the
-   ** command message hook instead (ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED and
-   ** ABCC_API_CbfCommandMessageHook()). This limitation exists at the time of
-   ** writing (2026) and may be removed in a future version of the driver API.
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
    */
 
    /*
@@ -2747,13 +2724,10 @@ void ABCC_CbfEthernetObjNetworkStatus_Set( UINT16 iNwStatus )
    #error "ABCC_CbfEthernetObjNetworkStatus_Set()" has not been ported!
 
    /*
-   ** NOTE: A Set callback has no return value and cannot report a result to
-   ** the module, so it cannot reject a value with an error response. If the
-   ** value has to be validated, or if the command has to be answered with an
-   ** error code, do not use this callback. Implement the attribute with the
-   ** command message hook instead (ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED and
-   ** ABCC_API_CbfCommandMessageHook()). This limitation exists at the time of
-   ** writing (2026) and may be removed in a future version of the driver API.
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
    */
 
    /*
@@ -2936,13 +2910,10 @@ void ABCC_CbfEthernetObjIpConfiguration_Set( void* pvPackedArrSrc, UINT16 iSizeB
    #error "ABCC_CbfEthernetObjIpConfiguration_Set()" has not been ported!
 
    /*
-   ** NOTE: A Set callback has no return value and cannot report a result to
-   ** the module, so it cannot reject a value with an error response. If the
-   ** value has to be validated, or if the command has to be answered with an
-   ** error code, do not use this callback. Implement the attribute with the
-   ** command message hook instead (ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED and
-   ** ABCC_API_CbfCommandMessageHook()). This limitation exists at the time of
-   ** writing (2026) and may be removed in a future version of the driver API.
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
    */
 
    /*
@@ -4240,13 +4211,10 @@ void ABCC_CbfProfinetIoObjS2PrimaryArHandle_Set( UINT16 iPrimaryAR )
    #error "ABCC_CbfProfinetIoObjS2PrimaryArHandle_Set()" has not been ported!
 
    /*
-   ** NOTE: A Set callback has no return value and cannot report a result to
-   ** the module, so it cannot reject a value with an error response. If the
-   ** value has to be validated, or if the command has to be answered with an
-   ** error code, do not use this callback. Implement the attribute with the
-   ** command message hook instead (ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED and
-   ** ABCC_API_CbfCommandMessageHook()). This limitation exists at the time of
-   ** writing (2026) and may be removed in a future version of the driver API.
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
    */
 
    /*
@@ -5049,12 +5017,428 @@ UINT16 ABCC_CbfBACnetObjPassword_Get( char* pcPackedStrDest, UINT16 iBuffSizeByt
 */
 
 /*
-** The Sync object cannot be implemented via the command handler lookup table
-** and these callbacks. Some of its instance attributes support Set_Attribute,
-** and the new value must be evaluated, with an error response if it is invalid
-** or out of range. This is not possible with the table lookup and callbacks.
-** The Sync object has to be implemented via a message hook instead.
+** The Set_Attribute commands of the Sync object hand values from the network to
+** the host application. The host application has to evaluate these values.
+** An invalid or unsupported value can be rejected in the "_Set" callbacks with
+** ABCC_API_SetCbfError(), e.g. ABP_ERR_OUT_OF_RANGE. This requires that
+** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
 */
+
+/*------------------------------------------------------------------------------
+** Callback function to return the application cycle time in nanoseconds from
+** the host application side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       None.
+**
+** Returns:
+**       Application cycle time in nanoseconds.
+**------------------------------------------------------------------------------
+*/
+UINT32 ABCC_CbfSyncObjCycleTime_Get( void )
+{
+   #error "ABCC_CbfSyncObjCycleTime_Get()" has not been ported!
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Fetch/generate the value for 'Cycle time', and return that.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x01.
+   */
+
+   UINT32 lCycleTime;
+
+   lCycleTime = /* TODO */;
+
+   return( lCycleTime );
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to set the application cycle time in nanoseconds from
+** the network side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       lCycleTime - Cycle time in nanoseconds, coming from the network.
+**
+** Returns:
+**       None.
+**------------------------------------------------------------------------------
+*/
+void ABCC_CbfSyncObjCycleTime_Set( UINT32 lCycleTime )
+{
+   #error "ABCC_CbfSyncObjCycleTime_Set()" has not been ported!
+
+   /*
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
+   */
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Write the value of 'Cycle time' to local storage.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x01.
+   */
+
+   /* TODO */ = lCycleTime;
+
+   return;
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to return the output valid time in nanoseconds from the
+** host application side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       None.
+**
+** Returns:
+**       Output valid time in nanoseconds.
+**------------------------------------------------------------------------------
+*/
+UINT32 ABCC_CbfSyncObjOutputValid_Get( void )
+{
+   #error "ABCC_CbfSyncObjOutputValid_Get()" has not been ported!
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Fetch/generate the value for 'Output valid', and return that.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x02.
+   */
+
+   UINT32 lOutputValid;
+
+   lOutputValid = /* TODO */;
+
+   return( lOutputValid );
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to set the output valid time in nanoseconds from the
+** network side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       lOutputValid - Output valid time in nanoseconds.
+**
+** Returns:
+**       None.
+**------------------------------------------------------------------------------
+*/
+void ABCC_CbfSyncObjOutputValid_Set( UINT32 lOutputValid )
+{
+   #error "ABCC_CbfSyncObjOutputValid_Set()" has not been ported!
+
+   /*
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
+   */
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Write the value of 'Output valid' to local storage.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x02.
+   */
+
+   /* TODO */ = lOutputValid;
+
+   return;
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to return the input capture time in nanoseconds from the
+** host application side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       None.
+**
+** Returns:
+**       Input capture time in nanoseconds.
+**------------------------------------------------------------------------------
+*/
+UINT32 ABCC_CbfSyncObjInputCapture_Get( void )
+{
+   #error "ABCC_CbfSyncObjInputCapture_Get()" has not been ported!
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Fetch/generate the value for 'Input capture', and return that.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x03.
+   */
+
+   UINT32 lInputCapture;
+
+   lInputCapture = /* TODO */;
+
+   return( lInputCapture );
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to set the input capture time in nanoseconds from the
+** network side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       lInputCapture - Input capture time in nanoseconds.
+**
+** Returns:
+**       None.
+**------------------------------------------------------------------------------
+*/
+void ABCC_CbfSyncObjInputCapture_Set( UINT32 lInputCapture )
+{
+   #error "ABCC_CbfSyncObjInputCapture_Set()" has not been ported!
+
+   /*
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
+   */
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Write the value of 'Input capture' to local storage.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x03.
+   */
+
+   /* TODO */ = lInputCapture;
+
+   return;
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to return the output processing time in nanoseconds from
+** the host application side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       None.
+**
+** Returns:
+**       Output processing time in nanoseconds.
+**------------------------------------------------------------------------------
+*/
+UINT32 ABCC_CbfSyncObjOutputProcessing_Get( void )
+{
+   #error "ABCC_CbfSyncObjOutputProcessing_Get()" has not been ported!
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Fetch/generate the value for 'Output processing', and return that.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x04.
+   */
+
+   UINT32 lOutputProcessing;
+
+   lOutputProcessing = /* TODO */;
+
+   return( lOutputProcessing );
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to return the input processing time in nanoseconds from
+** the host application side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       None.
+**
+** Returns:
+**       Input processing time in nanoseconds.
+**------------------------------------------------------------------------------
+*/
+UINT32 ABCC_CbfSyncObjInputProcessing_Get( void )
+{
+   #error "ABCC_CbfSyncObjInputProcessing_Get()" has not been ported!
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Fetch/generate the value for 'Input processing', and return that.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x05.
+   */
+
+   UINT32 lInputProcessing;
+
+   lInputProcessing = /* TODO */;
+
+   return( lInputProcessing );
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to return the minimum cycle time in nanoseconds from the
+** host application side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       None.
+**
+** Returns:
+**       Minimum cycle time in nanoseconds.
+**------------------------------------------------------------------------------
+*/
+UINT32 ABCC_CbfSyncObjMinCycleTime_Get( void )
+{
+   #error "ABCC_CbfSyncObjMinCycleTime_Get()" has not been ported!
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Fetch/generate the value for 'Min cycle time', and return that.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x06.
+   */
+
+   UINT32 lMinCycleTime;
+
+   lMinCycleTime = /* TODO */;
+
+   return( lMinCycleTime );
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to return the synchronization mode from the host
+** application side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       None.
+**
+** Returns:
+**       0: Non synchronous operation
+**       1: Synchronous operation
+**------------------------------------------------------------------------------
+*/
+UINT16 ABCC_CbfSyncObjSyncMode_Get( void )
+{
+   #error "ABCC_CbfSyncObjSyncMode_Get()" has not been ported!
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Fetch/generate the value for 'Sync mode', and return that.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x07.
+   */
+
+   UINT16 iSyncMode;
+
+   iSyncMode = /* TODO */;
+
+   return( iSyncMode );
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to set the synchronization mode from the network side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       iSyncMode - 0: Non synchronous operation
+**             1: Synchronous operation
+**
+** Returns:
+**       None.
+**------------------------------------------------------------------------------
+*/
+void ABCC_CbfSyncObjSyncMode_Set( UINT16 iSyncMode )
+{
+   #error "ABCC_CbfSyncObjSyncMode_Set()" has not been ported!
+
+   /*
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
+   */
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Write the value of 'Sync mode' to local storage.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x07.
+   */
+
+   /* TODO */ = iSyncMode;
+
+   return;
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to return the supported sync modes as a bit field from
+** the host application side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       None.
+**
+** Returns:
+**       Bit 0: Non synchronous mode supported
+**       Bit 1: Synchronous mode supported
+**------------------------------------------------------------------------------
+*/
+UINT16 ABCC_CbfSyncObjSupportedSyncModes_Get( void )
+{
+   #error "ABCC_CbfSyncObjSupportedSyncModes_Get()" has not been ported!
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Fetch/generate the value for 'Supported sync modes', and return that.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x08.
+   */
+
+   UINT16 iSupportedSyncModes;
+
+   iSupportedSyncModes = /* TODO */;
+
+   return( iSupportedSyncModes );
+}
+
+/*------------------------------------------------------------------------------
+** Callback function to set the control task cycle factor from the network side.
+**------------------------------------------------------------------------------
+** Arguments:
+**       iControlCycleFactor - Control task cycle factor.
+**
+** Returns:
+**       None.
+**------------------------------------------------------------------------------
+*/
+void ABCC_CbfSyncObjControlCycleFactor_Set( UINT16 iControlCycleFactor )
+{
+   #error "ABCC_CbfSyncObjControlCycleFactor_Set()" has not been ported!
+
+   /*
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
+   */
+
+   /*
+   ** PORTING ALERT!
+   **
+   ** Write the value of 'Control task cycle factor' to local storage.
+   **
+   ** Object 0xEE, instance 0x0001, attribute 0x09.
+   */
+
+   /* TODO */ = iControlCycleFactor;
+
+   return;
+}
 
 /*------------------------------------------------------------------------------
 ** POWERLINK Host Object (0xE9)
@@ -5514,13 +5898,10 @@ void ABCC_CbfPowerlinkObjAppSwDateTime_Set( void* pvPackedArrSrc, UINT16 iSizeBy
    #error "ABCC_CbfPowerlinkObjAppSwDateTime_Set()" has not been ported!
 
    /*
-   ** NOTE: A Set callback has no return value and cannot report a result to
-   ** the module, so it cannot reject a value with an error response. If the
-   ** value has to be validated, or if the command has to be answered with an
-   ** error code, do not use this callback. Implement the attribute with the
-   ** command message hook instead (ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED and
-   ** ABCC_API_CbfCommandMessageHook()). This limitation exists at the time of
-   ** writing (2026) and may be removed in a future version of the driver API.
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
    */
 
    /*
@@ -6217,13 +6598,10 @@ void ABCC_CbfOPCUAObjStatus_Set( void* pvPackedArrSrc, UINT16 iBuffSizeBytes )
    #error "ABCC_CbfOPCUAObjStatus_Set()" has not been ported!
 
    /*
-   ** NOTE: A Set callback has no return value and cannot report a result to
-   ** the module, so it cannot reject a value with an error response. If the
-   ** value has to be validated, or if the command has to be answered with an
-   ** error code, do not use this callback. Implement the attribute with the
-   ** command message hook instead (ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED and
-   ** ABCC_API_CbfCommandMessageHook()). This limitation exists at the time of
-   ** writing (2026) and may be removed in a future version of the driver API.
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
    */
 
    /*
@@ -6662,13 +7040,10 @@ void ABCC_CbfCCLinkIETObjClockOffset_Set( void* pvPackedArrSrc, UINT16 iSizeByte
    #error "ABCC_CbfCCLinkIETObjClockOffset_Set()" has not been ported!
 
    /*
-   ** NOTE: A Set callback has no return value and cannot report a result to
-   ** the module, so it cannot reject a value with an error response. If the
-   ** value has to be validated, or if the command has to be answered with an
-   ** error code, do not use this callback. Implement the attribute with the
-   ** command message hook instead (ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED and
-   ** ABCC_API_CbfCommandMessageHook()). This limitation exists at the time of
-   ** writing (2026) and may be removed in a future version of the driver API.
+   ** NOTE: If the value has to be validated, the command can be answered with
+   ** an error response. Call ABCC_API_SetCbfError() before returning, e.g.
+   ** ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 ). This requires that
+   ** ABCC_API_CBF_ERROR_REPORTING_ENABLED is set to 1.
    */
 
    /*

@@ -126,5 +126,5 @@ The file
 ```
 ./CBF-templates/callback-templates.c
 ```
-contains a template for every callback function that the driver API can use in ABCC_API_COMMAND_RESPONSE_LIST, except for the Sync object.
+contains a template for every callback function that the driver API can use in ABCC_API_COMMAND_RESPONSE_LIST.
 These templates can be copied to the application's code instead of building them from scratch.

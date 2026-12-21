@@ -74,7 +74,7 @@
 **
 **    ABCC_API_SetCbfError( ABP_ERR_OUT_OF_RANGE, 0 );
 **
-** See abcc_api_command_handler_lookup.h for the details, also for attributes
+** See abcc_api.h for the details, also for attributes
 ** with variable data size.
 ********************************************************************************
 */

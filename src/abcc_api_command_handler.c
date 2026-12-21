@@ -159,24 +159,31 @@ static BOOL FindCommandHandler( ABP_MsgType* psReceivedCommandMsg, const Command
 #if ABCC_API_CBF_ERROR_REPORTING_ENABLED
          ClearCbfError();
 #endif
-         if( psEntry->uCbx.pnGetEnumStrAttr( ABCC_GetMsgCmdExt1( psReceivedCommandMsg ),
-                                             (char*)ABCC_GetMsgDataPtr( psReceivedCommandMsg ),
-                                             ABCC_GetMaxMessageSize() ) )
-         {
-            UINT16 iStrLength = (UINT16)strlen((char*)ABCC_GetMsgDataPtr( psReceivedCommandMsg ));
-            if( iStrLength > ABCC_GetMaxMessageSize() )
-            {
-               ABCC_LOG_FATAL( ABCC_EC_MSG_BUFFER_OVERRUN, iStrLength, "Message buffer size exceeded.\n" );
-            }
-            ABP_SetMsgResponse( psReceivedCommandMsg, iStrLength );
-         }
-         else
-         {
-            ABP_SetMsgErrorResponse( psReceivedCommandMsg, 1, ABP_ERR_INV_CMD_EXT_1 );
-         }
+         fSuccess = psEntry->uCbx.pnGetEnumStrAttr( ABCC_GetMsgCmdExt1( psReceivedCommandMsg ),
+                                                    (char*) ABCC_GetMsgDataPtr( psReceivedCommandMsg ),
+                                                    ABCC_GetMaxMessageSize() );
 #if ABCC_API_CBF_ERROR_REPORTING_ENABLED
          ApplyCbfError( psReceivedCommandMsg );
+         if( ABCC_VerifyMessage( psReceivedCommandMsg ) != ABCC_EC_NO_ERROR )
+         {
+         }
+         else
 #endif
+         {
+            if( fSuccess )
+            {
+               UINT16 iStrLength = (UINT16) strlen( (char*) ABCC_GetMsgDataPtr( psReceivedCommandMsg ) );
+               if( iStrLength > ABCC_GetMaxMessageSize() )
+               {
+                  ABCC_LOG_FATAL( ABCC_EC_MSG_BUFFER_OVERRUN, iStrLength, "Message buffer size exceeded.\n" );
+               }
+               ABP_SetMsgResponse( psReceivedCommandMsg, iStrLength );
+            }
+            else
+            {
+               ABP_SetMsgErrorResponse( psReceivedCommandMsg, 1, ABP_ERR_INV_CMD_EXT_1 );
+            }
+         }
          return( TRUE );
       }
       break;

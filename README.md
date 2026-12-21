@@ -124,7 +124,7 @@ The CompactCom Driver API should now compile together with your target!
 The [Anybus CompactCom Driver Configurator](https://compactcom40driver.online-config.anybus.com/) generates the list ABCC_API_COMMAND_RESPONSE_LIST in the file abcc_driver_config.h. The list defines which commands and attributes the driver API answers with an OK response containing user-defined data instead of an error response, and whether that response data is a constant value or is provided by a callback function. For every entry that uses a callback function, the application has to provide that function. If it is missing, the linker reports an unresolved reference to a function ABCC_Cbf….
 The file
 ```
-./CBF-templates/callback-templates.c
+./CBF-templates/callback_templates.c
 ```
 contains a template for every callback function that the driver API can use in ABCC_API_COMMAND_RESPONSE_LIST.
 These templates can be copied to the application's code instead of building them from scratch.

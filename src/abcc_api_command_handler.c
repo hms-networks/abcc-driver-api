@@ -121,6 +121,7 @@ static void SetResponseMessage( ABP_MsgType* psReceivedCommandMsg )
 
 static BOOL FindCommandHandler( ABP_MsgType* psReceivedCommandMsg, const Command_Handler_Lookup_Type* psEntry )
 {
+   BOOL fSuccess = FALSE;
    switch( psEntry->bCommand )
    {
    case ABP_CMD_GET_ATTR:

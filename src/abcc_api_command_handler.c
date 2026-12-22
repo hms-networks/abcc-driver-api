@@ -28,6 +28,14 @@ static void GetAttributeHandler( ABP_MsgType* psReceivedCommandMsg, const Comman
 static void SetAttributeHandler( ABP_MsgType* psReceivedCommandMsg, const Command_Handler_Lookup_Type* psEntry );
 static BOOL ObjectSpecificHandler( ABP_MsgType* psReceivedCommandMsg, const Command_Handler_Lookup_Type* psEntry );
 
+#if ABCC_API_CBF_ERROR_REPORTING_ENABLED
+static UINT8 abcc_api_bCbfErrorCode = ABP_ERR_NO_ERROR;
+static UINT8 abcc_api_bCbfObjSpecificError = 0;
+
+static void ClearCbfError( void );
+static void ApplyCbfError( ABP_MsgType* psReceivedCommandMsg );
+#endif
+
 void ABCC_CbfHandleCommandMessage( ABP_MsgType* psReceivedCommandMsg )
 {
 #if ABCC_API_COMMAND_MESSAGE_HOOK_ENABLED
@@ -113,19 +121,32 @@ static void SetResponseMessage( ABP_MsgType* psReceivedCommandMsg )
 
 static BOOL FindCommandHandler( ABP_MsgType* psReceivedCommandMsg, const Command_Handler_Lookup_Type* psEntry )
 {
+   BOOL fSuccess = FALSE;
    switch( psEntry->bCommand )
    {
    case ABP_CMD_GET_ATTR:
       if( ABCC_GetMsgCmdExt0( psReceivedCommandMsg ) == psEntry->uCmdExt.bAttr )
       {
+#if ABCC_API_CBF_ERROR_REPORTING_ENABLED
+         ClearCbfError();
+#endif
          GetAttributeHandler( psReceivedCommandMsg, psEntry );
+#if ABCC_API_CBF_ERROR_REPORTING_ENABLED
+         ApplyCbfError( psReceivedCommandMsg );
+#endif
          return( TRUE );
       }
       break;
    case ABP_CMD_SET_ATTR:
       if( ABCC_GetMsgCmdExt0( psReceivedCommandMsg ) == psEntry->uCmdExt.bAttr )
       {
+#if ABCC_API_CBF_ERROR_REPORTING_ENABLED
+         ClearCbfError();
+#endif
          SetAttributeHandler( psReceivedCommandMsg, psEntry );
+#if ABCC_API_CBF_ERROR_REPORTING_ENABLED
+         ApplyCbfError( psReceivedCommandMsg );
+#endif
          return( TRUE );
       }
       break;
@@ -136,20 +157,33 @@ static BOOL FindCommandHandler( ABP_MsgType* psReceivedCommandMsg, const Command
    case ABP_CMD_GET_ENUM_STR:
       if( ABCC_GetMsgCmdExt0( psReceivedCommandMsg ) == psEntry->uCmdExt.bAttr )
       {
-         if( psEntry->uCbx.pnGetEnumStrAttr( ABCC_GetMsgCmdExt1( psReceivedCommandMsg ),
-                                             (char*)ABCC_GetMsgDataPtr( psReceivedCommandMsg ),
-                                             ABCC_GetMaxMessageSize() ) )
+#if ABCC_API_CBF_ERROR_REPORTING_ENABLED
+         ClearCbfError();
+#endif
+         fSuccess = psEntry->uCbx.pnGetEnumStrAttr( ABCC_GetMsgCmdExt1( psReceivedCommandMsg ),
+                                                    (char*) ABCC_GetMsgDataPtr( psReceivedCommandMsg ),
+                                                    ABCC_GetMaxMessageSize() );
+#if ABCC_API_CBF_ERROR_REPORTING_ENABLED
+         ApplyCbfError( psReceivedCommandMsg );
+         if( ABCC_VerifyMessage( psReceivedCommandMsg ) != ABCC_EC_NO_ERROR )
          {
-            UINT16 iStrLength = (UINT16)strlen((char*)ABCC_GetMsgDataPtr( psReceivedCommandMsg ));
-            if( iStrLength > ABCC_GetMaxMessageSize() )
-            {
-               ABCC_LOG_FATAL( ABCC_EC_MSG_BUFFER_OVERRUN, iStrLength, "Message buffer size exceeded.\n" );
-            }
-            ABP_SetMsgResponse( psReceivedCommandMsg, iStrLength );
          }
          else
+#endif
          {
-            ABP_SetMsgErrorResponse( psReceivedCommandMsg, 1, ABP_ERR_INV_CMD_EXT_1 );
+            if( fSuccess )
+            {
+               UINT16 iStrLength = (UINT16) strlen( (char*) ABCC_GetMsgDataPtr( psReceivedCommandMsg ) );
+               if( iStrLength > ABCC_GetMaxMessageSize() )
+               {
+                  ABCC_LOG_FATAL( ABCC_EC_MSG_BUFFER_OVERRUN, iStrLength, "Message buffer size exceeded.\n" );
+               }
+               ABP_SetMsgResponse( psReceivedCommandMsg, iStrLength );
+            }
+            else
+            {
+               ABP_SetMsgErrorResponse( psReceivedCommandMsg, 1, ABP_ERR_INV_CMD_EXT_1 );
+            }
          }
          return( TRUE );
       }
@@ -403,3 +437,42 @@ static BOOL ObjectSpecificHandler( ABP_MsgType* psReceivedCommandMsg, const Comm
    */
    return( FALSE );
 }
+
+#if ABCC_API_CBF_ERROR_REPORTING_ENABLED
+void ABCC_API_SetCbfError( UINT8 bErrorCode, UINT8 bObjSpecificError )
+{
+   abcc_api_bCbfErrorCode = bErrorCode;
+   abcc_api_bCbfObjSpecificError = bObjSpecificError;
+}
+
+static void ClearCbfError( void )
+{
+   abcc_api_bCbfErrorCode = ABP_ERR_NO_ERROR;
+   abcc_api_bCbfObjSpecificError = 0;
+}
+
+static void ApplyCbfError( ABP_MsgType* psReceivedCommandMsg )
+{
+   if( abcc_api_bCbfErrorCode == ABP_ERR_NO_ERROR )
+   {
+      return;
+   }
+
+   /*
+   ** The callback reported an error. Replace the response that has already
+   ** been built with an error response. The object specific error code is only
+   ** part of the response for ABP_ERR_OBJ_SPECIFIC.
+   */
+   if( abcc_api_bCbfErrorCode == ABP_ERR_OBJ_SPECIFIC )
+   {
+      ABP_SetMsgErrorResponse( psReceivedCommandMsg, 2, abcc_api_bCbfErrorCode );
+      ABCC_SetMsgData8( psReceivedCommandMsg, abcc_api_bCbfObjSpecificError, 1 );
+   }
+   else
+   {
+      ABP_SetMsgErrorResponse( psReceivedCommandMsg, 1, abcc_api_bCbfErrorCode );
+   }
+
+   ClearCbfError();
+}
+#endif
